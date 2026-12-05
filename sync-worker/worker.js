@@ -7,6 +7,7 @@
 import { handleInfo } from './info.js';
 import { handlePush, notifyOthers } from './push.js';
 import { dropMessage, handleInbox, deleteInbox } from './inbox.js';
+import { handleGcal } from './gcal.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -160,6 +161,15 @@ export default {
       const res = await fetch(target.toString(), { cf: { cacheTtl: 300 } });
       if (!res.ok) return json({ error: `the calendar returned ${res.status} — check the link` }, 502);
       return new Response(await res.text(), { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', ...CORS } });
+    }
+
+    // Add or remove events in Google Calendars you've shared with the service account.
+    if (request.method === 'POST' && url.pathname.replace(/\/+$/, '').endsWith('/gcal')) {
+      const hid = url.searchParams.get('h') || '';
+      if (!/^[a-f0-9]{16,64}$/.test(hid) || !(await env.HOUSEHOLD.get(hid))) return json({ error: 'unknown household — sync once first' }, 403);
+      if (!(await authorised(request, env, hid))) return json({ error: 'not allowed' }, 401);
+      const r = await handleGcal(request, env);
+      return json(r.body, r.status || 200);
     }
 
     // Official car details + MOT history for a registration (your household only).

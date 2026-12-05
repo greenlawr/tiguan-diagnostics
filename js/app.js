@@ -16,7 +16,7 @@ import { Vault } from './vault.js';
 import { CARRIER_NAMES, trackingUrl, parcelStatus, parseShared } from './deliveries.js';
 import { biometricAvailable, biometricConfigured, enableBiometric, unlockBiometric, disableBiometric } from './biometric.js';
 import { generateHouseholdCode, normalizeCode, householdId, writeToken } from './household.js';
-import { parseICS, expandEvents } from './ical.js';
+import { parseICS, expandEvents, calendarIdFromIcs, googleEventLink } from './ical.js';
 import { makeVerifier, checkVerifier } from './lost.js';
 import { ageText, nextBirthday, mask, nhsNumberValid } from './family.js';
 import { groupEvents, sameEvent } from './eventmatch.js';
@@ -1554,8 +1554,15 @@ function showEvent(e) {
   } else if (e.src) {
     nodes.push(el('p', { class: 'muted small', text: `This comes from ${e.who ? e.who + "'s" : 'a connected'} Google Calendar — change or delete it there and it updates here.` }));
   } else {
+    const gmap = (sharedItems('event').find((x) => x.id === e.id) || e).gcal || {};
+    const inGoogle = Object.keys(gmap);
+    if (inGoogle.length) nodes.push(el('p', { class: 'muted small', text: `Also in ${inGoogle.map(gcalOwner).join(' & ')}'s Google Calendar — deleting it here removes it there too.` }));
+    else nodes.push(el('a', { class: 'btn-a', href: googleEventLink(e), target: '_blank', rel: 'noopener', text: '📅 Add to my Google Calendar' }));
     const del = el('button', { text: 'Delete event' });
-    del.addEventListener('click', () => { sharedRemove(e.id); scheduleSync(); renderCalendar(); renderHome(); closeSheet(); toast('Event deleted'); });
+    del.addEventListener('click', () => {
+      sharedRemove(e.id); scheduleSync(); renderCalendar(); renderHome(); closeSheet(); toast('Event deleted');
+      for (const [calendarId, eventId] of Object.entries(gmap)) gcal('delete', { calendarId, eventId }).catch((err) => toast(`Couldn't remove it from Google: ${err.message}`));
+    });
     row.append(del);
   }
   const close = el('button', { class: 'primary', text: 'Close' });
@@ -1563,17 +1570,98 @@ function showEvent(e) {
   row.append(close);
   openSheet(...nodes, row);
 }
+// ----- writing to Google Calendar (through your sync server; see Calendar settings)
+const myGcalId = () => calendarIdFromIcs(settings().icsUrl);
+/** The Google Calendars we know about: yours, and your partner's (from their phone's record). */
+function googleCalendars() {
+  const out = new Map();
+  if (myGcalId()) out.set(myGcalId(), myName());
+  for (const d of sharedItems('device')) if (d.gcalId && !out.has(d.gcalId)) out.set(d.gcalId, d.id === myDeviceRecordId() ? myName() : (d.owner && d.owner !== 'Unnamed' ? d.owner : partnerName()));
+  return [...out].map(([id, who]) => ({ id, who }));
+}
+const gcalOwner = (id) => (googleCalendars().find((c) => c.id === id) || {}).who || 'a';
+async function gcal(action, payload = {}) {
+  if (!paired()) throw new Error('set up Settings → Sharing first');
+  const s = settings();
+  const res = await fetch(`${s.syncUrl.replace(/\/+$/, '')}/gcal?h=${await householdId(s.householdCode)}`, {
+    method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'X-Evergreen-Token': await writeToken(s.householdCode) },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  let body = {};
+  try { body = await res.json(); } catch { /* not json */ }
+  if (res.status === 400 && body.error === 'bad id') throw new Error('your sync server is still updating — try again in a few minutes');
+  if (!res.ok) throw new Error(body.error || `the server returned ${res.status}`);
+  return body;
+}
+async function addToGoogle(itemId, ev, calendarIds) {
+  const done = {}, problems = [];
+  let notSetUp = false;
+  for (const calendarId of calendarIds) {
+    try {
+      const r = await gcal('insert', { calendarId, event: ev });
+      if (r.configured === false) { notSetUp = true; break; }
+      if (r.eventId) done[calendarId] = r.eventId; else problems.push(`${gcalOwner(calendarId)}'s: ${r.error || 'not added'}`);
+    } catch (e) { problems.push(`${gcalOwner(calendarId)}'s: ${e.message}`); }
+  }
+  if (Object.keys(done).length) {
+    const it = sharedItems('event').find((x) => x.id === itemId);
+    if (it) { sharedUpdate(itemId, { gcal: { ...(it.gcal || {}), ...done } }); scheduleSync(); renderCalendar(); }
+    toast(`Added to ${Object.keys(done).map(gcalOwner).join(' & ')}'s Google Calendar ✓`);
+  }
+  if (notSetUp) {
+    openSheet(el('h2', { text: 'Add it to Google Calendar' }),
+      el('p', { class: 'muted', text: "Evergreen can't write to Google Calendar until the one-off setup is done (Calendar → Calendar settings). For now, tap below to add it yourself — it takes one tap to save." }),
+      el('a', { class: 'btn-a', href: googleEventLink(ev), target: '_blank', rel: 'noopener', text: '📅 Open in Google Calendar' }));
+  } else if (problems.length) toast(`Not added to Google — ${problems.join('; ')}`, { ms: 9000 });
+}
+async function refreshGcalStatus() {
+  const out = $('gcal-write-status');
+  if (!out) return;
+  if (!myGcalId()) { out.textContent = ''; return; }
+  try {
+    const r = await gcal('status');
+    out.textContent = r.configured
+      ? `Adding events to Google: ready on the server. Your calendar must be shared with ${r.email} ("Make changes to events") — tap Test to check.`
+      : 'Adding events to Google: not set up on the server yet — events can still be added with one tap from each event.';
+    $('btn-gcal-test').hidden = !r.configured;
+    $('btn-gcal-test').dataset.email = r.email || '';
+  } catch (e) { out.textContent = `Adding events to Google: couldn't check (${e.message}).`; }
+}
+$('cal-conn-on')?.addEventListener('toggle', () => { if ($('cal-conn-on').open) refreshGcalStatus(); });
+$('btn-gcal-test')?.addEventListener('click', async () => {
+  setStatus('cal-conn-msg', 'Testing…');
+  try {
+    const r = await gcal('check', { calendarId: myGcalId() });
+    if (r.ok) setStatus('cal-conn-msg', 'Evergreen can add events to your Google Calendar ✓');
+    else setStatus('cal-conn-msg', r.error || 'Not working yet.', true);
+  } catch (e) { setStatus('cal-conn-msg', `Couldn't test: ${e.message}`, true); }
+});
 function openAddEvent(dateISO) {
   const title = el('input', { type: 'text', placeholder: 'e.g. Dentist — Maddy' });
   const date = el('input', { type: 'date' }); date.value = dateISO || todayISO();
   const time = el('input', { type: 'time' });
   const where = el('input', { type: 'text', placeholder: 'optional' });
+  // Also put it in your Google Calendars (each of you connects yours under Calendar).
+  const cals = googleCalendars();
+  const skip = new Set((settings().gcalSkip || '').split(',').filter(Boolean));
+  const ticks = cals.map((c) => {
+    const box = el('input', { type: 'checkbox' }); box.checked = !skip.has(c.id); box.dataset.cal = c.id;
+    return el('label', { class: 'check' }, box, ` ${c.who}'s`);
+  });
+  const googleRow = cals.length
+    ? el('div', { class: 'field' }, el('span', { text: 'Also add to Google Calendar' }), el('div', { class: 'row' }, ...ticks))
+    : el('p', { class: 'muted small', text: 'Tip: connect your Google Calendar below and events you add here can go straight into it.' });
   const add = el('button', { class: 'primary', text: 'Add' });
   add.addEventListener('click', () => {
     if (!title.value.trim()) { title.focus(); return toast('Give the event a name.'); }
-    sharedAdd('event', { title: title.value.trim(), date: date.value || todayISO(), time: time.value || '', where: where.value.trim() });
+    const ev = { title: title.value.trim(), date: date.value || todayISO(), time: time.value || '', where: where.value.trim() };
+    const newId = sharedAdd('event', ev);
+    const chosen = ticks.map((t) => t.querySelector('input')).filter((b) => b.checked).map((b) => b.dataset.cal);
+    saveSettings({ gcalSkip: ticks.map((t) => t.querySelector('input')).filter((b) => !b.checked).map((b) => b.dataset.cal).join(',') });
     scheduleSync(); renderCalendar(); renderHome(); closeSheet(); haptic();
-    toast('Event added ✓');
+    toast(chosen.length ? 'Event added ✓ — adding to Google…' : 'Event added ✓');
+    if (chosen.length) addToGoogle(newId, ev, chosen);
   });
   const cancel = el('button', { text: 'Cancel' });
   cancel.addEventListener('click', closeSheet);
@@ -1581,6 +1669,7 @@ function openAddEvent(dateISO) {
     el('label', { class: 'field' }, 'What', title),
     el('div', { class: 'grid2' }, el('label', { class: 'field' }, 'Date', date), el('label', { class: 'field' }, 'Time (optional)', time)),
     el('label', { class: 'field' }, 'Where (optional)', where),
+    googleRow,
     el('div', { class: 'row' }, cancel, add));
   setTimeout(() => title.focus(), 60);
 }
@@ -3386,7 +3475,7 @@ $('btn-cal-connect').addEventListener('click', async () => {
   try {
     await syncNow(); // makes sure the household exists on the server
     await pullCalendar(true);
-    if (sharedItems('device').some((x) => x.id === myDeviceRecordId())) { sharedUpdate(myDeviceRecordId(), { calSrc: settings().calSrc }); scheduleSync(); }
+    if (sharedItems('device').some((x) => x.id === myDeviceRecordId())) { sharedUpdate(myDeviceRecordId(), { calSrc: settings().calSrc, gcalId: myGcalId() }); scheduleSync(); }
     $('cal-ics').value = '';
     setStatus('cal-conn-msg', `Connected — ${settings().calCount} events added to the family calendar ✓`);
     haptic();
@@ -3407,6 +3496,7 @@ $('btn-cal-disconnect').addEventListener('click', () => {
   const src = settings().calSrc;
   for (const e of sharedItems('event')) if (e.src === src) sharedRemove(e.id);
   saveSettings({ icsUrl: '', calLast: 0, calCount: 0, calError: '' });
+  if (sharedItems('device').some((x) => x.id === myDeviceRecordId())) sharedUpdate(myDeviceRecordId(), { gcalId: '' });
   scheduleSync(); renderCalendar(); renderHome(); refreshCalConnectUI();
   setStatus('cal-conn-msg', 'Disconnected.');
 });
@@ -4892,10 +4982,11 @@ async function ensureDeviceProtection(pass, force = false) {
   const rec = sharedItems('device').find((d) => d.id === id);
   if (rec && settings().devVerSet && !force) {
     if (rec.owner !== ownerLabel()) { sharedUpdate(id, { owner: ownerLabel() }); scheduleSync(); renderLost(); }
+    if ((rec.gcalId || '') !== myGcalId()) { sharedUpdate(id, { gcalId: myGcalId() }); scheduleSync(); }
     return;
   }
   const verifier = await makeVerifier(pass);
-  sharedSet({ id, type: 'device', dev: deviceId(), owner: ownerLabel(), calSrc: settings().calSrc || '', verifier, updatedAt: now(), deleted: false });
+  sharedSet({ id, type: 'device', dev: deviceId(), owner: ownerLabel(), calSrc: settings().calSrc || '', gcalId: myGcalId(), verifier, updatedAt: now(), deleted: false });
   saveSettings({ devVerSet: true });
   scheduleSync();
   renderLost();
@@ -5066,7 +5157,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v68';
+const APP_VERSION = 'evergreen-v69';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {

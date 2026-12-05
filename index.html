@@ -259,6 +259,9 @@
             <button id="btn-cal-refresh">Refresh now</button>
             <button id="btn-cal-disconnect">Disconnect</button>
           </div>
+          <p id="gcal-write-status" class="muted small"></p>
+          <div class="row"><button id="btn-gcal-test" hidden>Test adding to Google</button></div>
+          <p class="muted small">How to set this up: Settings → <em>Adding events to Google Calendar</em>.</p>
         </details>
         <p id="cal-conn-msg" class="status" role="status"></p>
       </div>
@@ -791,6 +794,24 @@ shopping: milk, bread, eggs</pre>
     <li>In Life → Trains, choose your station.</li>
   </ol>
   <p class="muted small">Only station codes are sent (for example MKC and EUS) — nothing about you.</p>
+</details>
+<details class="card" id="gcal-help">
+  <summary>Adding events to Google Calendar (setting up)</summary>
+  <p>Events you add in Evergreen can go straight into your Google Calendars. Google needs a one-off setup: a "robot" Google account that your calendars are shared with. It's free.</p>
+  <p><strong>Once, on a computer:</strong></p>
+  <ol>
+    <li>Go to <strong>console.cloud.google.com</strong> and create a project (call it Evergreen).</li>
+    <li><strong>APIs &amp; Services → Library</strong>, search <strong>Google Calendar API</strong> and tap <strong>Enable</strong>.</li>
+    <li><strong>IAM &amp; Admin → Service accounts → Create service account</strong>. Name it <em>evergreen-calendar</em>, then <strong>Done</strong> (it needs no roles). Note its email (it ends <code>.iam.gserviceaccount.com</code>).</li>
+    <li>Open it → <strong>Keys → Add key → Create new key → JSON</strong>. A file downloads.</li>
+    <li>In Cloudflare: <strong>evergreen-sync → Settings → Variables and Secrets → Add</strong>, type <strong>Secret</strong>: <code>GOOGLE_SERVICE_ACCOUNT</code> = the whole contents of that file. Then delete the file.</li>
+  </ol>
+  <p><strong>Then each of you, for your own calendar:</strong></p>
+  <ol>
+    <li>On <strong>calendar.google.com</strong> → ⚙ Settings → your calendar → <strong>Share with specific people → Add people</strong>: the robot's email, with <strong>Make changes to events</strong>.</li>
+    <li>In Evergreen, connect your calendar under Calendar (if you haven't), then open <strong>Calendar settings → Test adding to Google</strong>.</li>
+  </ol>
+  <p class="muted small">Until this is set up, every event you add has an <em>Add to my Google Calendar</em> button instead. The robot can only reach calendars you've shared with it, and the key stays on your server.</p>
 </details>
 <details class="card" id="company-help">
   <summary>Company deadlines (setting up)</summary>

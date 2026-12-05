@@ -159,3 +159,31 @@ export function expandEvents(events, fromISO, days) {
   }
   return out.sort((a, b) => (a.date + (a.time || '00:00')).localeCompare(b.date + (b.time || '00:00')));
 }
+
+/** The Google calendar id inside a "secret address in iCal format" ('' if it isn't Google's). */
+export function calendarIdFromIcs(link) {
+  const m = String(link || '').match(/^(?:https|webcal):\/\/calendar\.google\.com\/calendar\/ical\/([^/]+)\//i);
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]); } catch { return ''; }
+}
+
+/** A Google Calendar "add this event" link (UK time; one hour, or all day with no time). */
+export function googleEventLink(e) {
+  const d = String(e.date || '').replace(/-/g, '');
+  const t = String(e.time || '').trim();
+  let dates;
+  if (/^\d{1,2}:\d{2}$/.test(t)) {
+    const [hh, mm] = t.split(':').map(Number);
+    const [y, mo, da] = String(e.date).split('-').map(Number);
+    const end = new Date(Date.UTC(y, mo - 1, da, hh + 1, mm));
+    const p = (n) => String(n).padStart(2, '0');
+    dates = `${d}T${p(hh)}${p(mm)}00/${end.getUTCFullYear()}${p(end.getUTCMonth() + 1)}${p(end.getUTCDate())}T${p(end.getUTCHours())}${p(end.getUTCMinutes())}00`;
+  } else {
+    const [y, mo, da] = String(e.date).split('-').map(Number);
+    const n = new Date(Date.UTC(y, mo - 1, da + 1));
+    dates = `${d}/${n.toISOString().slice(0, 10).replace(/-/g, '')}`;
+  }
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: e.title || 'Event', dates, ctz: 'Europe/London' });
+  if (e.where) q.set('location', e.where);
+  return 'https://calendar.google.com/calendar/render?' + q.toString();
+}
