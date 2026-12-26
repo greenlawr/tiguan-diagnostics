@@ -315,7 +315,7 @@ function sectionSummary(name) {
       case 'shopping': { const x = sharedItems('shop').filter((i) => !i.done).length; return x ? `${x} to buy` : 'All bought'; }
       case 'tasks': { const x = sharedItems('task').filter((i) => !i.done).length; return x ? `${x} to do` : 'All done'; }
       case 'deliveries': { const x = sharedItems('delivery').filter((d) => !d.done).length; const t = sharedItems('delivery').filter((d) => !d.done && d.expected === today).length; return x ? `${x} on the way${t ? ` · ${t} today` : ''}` : 'Nothing expected'; }
-      case 'trains': { const s = settings(); return s.trainHome ? `${stationName(s.trainHome === 'other' ? (s.trainOther || '') : s.trainHome)} ⇄ Euston` : 'Choose your station'; }
+      case 'trains': return settings().trainDir === 'back' ? 'Euston → Berkhamsted' : 'Berkhamsted → Euston';
       case 'emergency': return 'Numbers, people & the house';
       case 'utilities': { const u = utilities(); const m = u.reduce((a, b) => a + (Number(b.cost) || 0), 0); return u.length ? `${plural(u.length, 'bill')}${m ? ` · ${money(m)}/mo` : ''}` : 'Add your bills'; }
       case 'insurance': { const p = policies().filter((x) => x.renewal && x.renewal >= today); const next = p[0]; return policies().length ? `${plural(policies().length, 'policy', 'policies')}${next ? ` · next renews ${fmtDate(next.renewal).replace(/ \d{4}$/, '')}` : ''}` : 'Add your policies'; }
@@ -2717,7 +2717,7 @@ function sharedUpdate(id, patch) { const all = store.load(SHARED_KEY, {}); if (a
 const sharedItems = (type) => Object.values(store.load(SHARED_KEY, {})).filter((i) => !i.deleted && (i.type || 'shop') === type);
 function sharedAdd(type, data) { const id = type.charAt(0) + uid(); sharedSet({ ...data, id, type, updatedAt: now(), deleted: false }); return id; }
 // Deleting keeps only a tiny marker, so the removal syncs without keeping the content around.
-function sharedRemove(id) { const all = store.load(SHARED_KEY, {}); if (!all[id]) return; all[id] = tombstone(all[id]); store.save(SHARED_KEY, all); }
+function sharedRemove(id) { const all = store.load(SHARED_KEY, {}); if (!all[id]) return; dropShopPhotoBlob(all[id]); all[id] = tombstone(all[id]); store.save(SHARED_KEY, all); }
 const myName = () => (settings().myName || '').trim() || 'Me';
 const partnerName = () => (settings().partnerName || '').trim() || 'Partner';
 function peopleOptions(sel, includeAnyone) {
@@ -2826,7 +2826,7 @@ function renderShared() {
     const row = el('li', { class: 'shop-row' }, el('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, box, label));
     if (it.photo) {
       const thumb = el('img', { class: 'shop-thumb', src: it.photo, alt: 'Photo of ' + it.text });
-      thumb.addEventListener('click', () => openPhotoViewer(it.photo, it.text, () => setShopPhoto(it.id, null)));
+      thumb.addEventListener('click', () => openPhotoViewer(it.photo, it.text, () => setShopPhoto(it.id, null), it.photoBlob));
       row.append(thumb);
     }
     const cam = el('button', { class: 'shop-cam', text: '📷', 'aria-label': (it.photo ? 'Change photo for ' : 'Add a photo to ') + it.text });
@@ -2838,15 +2838,21 @@ function renderShared() {
   $('btn-shared-clear').hidden = !visible.some((i) => i.done);
 }
 // ----- photos on shopping items -----
-// Small thumbnails, stored inside the (encrypted) shared item so they sync to
-// your partner. Kept under a budget so the shared space stays well within the
-// sync server's limit.
+// Each photo is kept twice: a small thumbnail inside the (encrypted) shared item,
+// so the list shows it instantly and offline, and a sharp full-size copy as an
+// encrypted shared file on your sync server, opened when you tap the thumbnail.
+// The thumbnails are kept under a budget so the shared space stays well within
+// the sync server's limit.
 const SHARED_PHOTO_BUDGET = 900_000; // characters of local JSON; ~1.2 MB once encrypted, well under the server's 2 MB
-function setShopPhoto(id, dataUrl) {
+function dropShopPhotoBlob(item) {
+  if (item?.photoBlob?.blobId) dropFiles([item.photoBlob]);
+}
+function setShopPhoto(id, dataUrl, blob = null) {
   const all = store.load(SHARED_KEY, {});
   if (!all[id]) return;
-  const { photo, ...rest } = all[id];
-  all[id] = dataUrl ? { ...rest, photo: dataUrl, updatedAt: stamp(all[id]) } : { ...rest, updatedAt: stamp(all[id]) };
+  const { photo, photoBlob, ...rest } = all[id];
+  if (photoBlob?.blobId && photoBlob.blobId !== blob?.blobId) dropFiles([photoBlob]);
+  all[id] = dataUrl ? { ...rest, photo: dataUrl, ...(blob ? { photoBlob: blob } : {}), updatedAt: stamp(all[id]) } : { ...rest, updatedAt: stamp(all[id]) };
   store.save(SHARED_KEY, all);
   renderShared();
   scheduleSync();
@@ -2863,25 +2869,42 @@ function pickShopPhoto(id) {
     cleanup();
     if (!file) return;
     try {
-      const dataUrl = await compressImage(file, 480, 0.65);
+      const thumb = await compressImage(file, 640, 0.72);
       const all = store.load(SHARED_KEY, {});
       const before = JSON.stringify(all).length - (all[id]?.photo?.length || 0);
-      if (before + dataUrl.length > SHARED_PHOTO_BUDGET) {
+      if (before + thumb.length > SHARED_PHOTO_BUDGET) {
         toast('Photo space for the shared list is full — remove a few photos first.');
         return;
       }
-      setShopPhoto(id, dataUrl);
+      // Sharp copy for when you tap it (needs the sync server; the thumbnail still works without).
+      let blob = null;
+      if (paired()) {
+        toast('Adding photo…');
+        try {
+          const full = await compressImage(file, 2000, 0.85);
+          const f = new File([await (await fetch(full)).blob()], 'shopping-photo.jpg', { type: 'image/jpeg' });
+          const s = settings();
+          const meta = await uploadSharedFile({ serverUrl: s.syncUrl, code: s.householdCode, file: f });
+          blob = { blobId: meta.blobId, type: meta.type, size: meta.size };
+        } catch { /* keep the thumbnail only */ }
+      }
+      setShopPhoto(id, thumb, blob);
       haptic();
-      toast('Photo added ✓');
+      toast(blob || !paired() ? 'Photo added ✓' : 'Photo added — only a small copy (the sync server couldn\'t be reached)');
     } catch (e) {
       toast(e.message || 'Could not add that photo.');
     }
   });
   input.click();
 }
-function openPhotoViewer(src, title, onRemove) {
+function openPhotoViewer(src, title, onRemove, full = null) {
   const v = $('photo-viewer');
-  $('photo-viewer-img').src = src;
+  const img = $('photo-viewer-img');
+  img.src = src;
+  // Show the thumbnail straight away, then swap in the sharp copy once it's loaded.
+  if (full?.blobId) {
+    fileUrl(full).then((u) => { if (!v.hidden && img.src === src) img.src = u; }).catch(() => {});
+  }
   $('photo-viewer-title').textContent = title || '';
   v.hidden = false;
   const close = () => { v.hidden = true; $('photo-viewer-img').src = ''; };
@@ -2893,7 +2916,7 @@ function openPhotoViewer(src, title, onRemove) {
 
 $('btn-shared-clear').addEventListener('click', () => {
   const all = store.load(SHARED_KEY, {});
-  for (const it of Object.values(all)) if (it.done && !it.deleted && (it.type || 'shop') === 'shop') all[it.id] = tombstone(it);
+  for (const it of Object.values(all)) if (it.done && !it.deleted && (it.type || 'shop') === 'shop') { dropShopPhotoBlob(it); all[it.id] = tombstone(it); }
   store.save(SHARED_KEY, all);
   renderShared();
   scheduleSync();
@@ -4083,41 +4106,46 @@ function trainRow(s) {
   return el('li', { class: 'train' + (s.cancelled ? ' cancelled' : '') },
     el('div', { class: 'line' },
       el('div', {}, el('div', { class: 'name' }, el('span', { class: 'train-time', text: s.due }), ` ${s.to || ''}`),
-        el('div', { class: 'sub', text: [s.platform ? `Platform ${s.platform}` : 'Platform not yet shown', s.operator].filter(Boolean).join(' · ') }),
+        el('div', { class: 'sub' }, platformBadge(s), s.operator ? ` · ${s.operator}` : ''),
         s.reason ? el('div', { class: 'sub train-reason', text: s.reason.charAt(0).toUpperCase() + s.reason.slice(1) }) : null),
       status));
 }
+// The platform as shown on the boards, or (Euston often hides it until the last
+// minutes) the one this train usually uses, learnt by the sync server.
+function platformBadge(s) {
+  if (s.platform) return el('span', { class: 'plat plat-live', text: `Platform ${s.platform}` });
+  if (s.likely) return el('span', { class: 'plat plat-likely', title: `Used ${s.likely.hits} of the last ${s.likely.of} times`, text: `Likely platform ${s.likely.platform}` });
+  return el('span', { class: 'plat', text: 'Platform not yet shown' });
+}
+const TRAIN_HOME = 'BKM';
+const trainDir = () => (settings().trainDir === 'back' ? 'back' : 'out');
 async function renderTrains() {
   const out = $('train-boards');
   if (!out) return;
-  const s = settings();
-  $('train-home').value = s.trainHome || '';
-  $('train-other-wrap').hidden = $('train-home').value !== 'other';
-  const home = s.trainHome === 'other' ? (s.trainOther || '').toUpperCase() : s.trainHome;
-  if (!home) { out.replaceChildren(el('p', { class: 'muted small', text: 'Choose your station above to see live trains to and from London Euston.' })); return; }
+  const dir = trainDir();
+  for (const b of document.querySelectorAll('.train-switch button')) { const on = b.dataset.dir === dir; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); }
   if (!paired()) { out.replaceChildren(el('p', { class: 'muted small', text: 'Live trains come through your sync server — set up Settings → Sharing first.' })); return; }
-  const boards = [{ title: `${stationName(home)} → London Euston`, from: home, to: 'EUS' }, { title: `London Euston → ${stationName(home)}`, from: 'EUS', to: home }];
+  const b = dir === 'back' ? { title: `London Euston → ${stationName(TRAIN_HOME)}`, from: 'EUS', to: TRAIN_HOME } : { title: `${stationName(TRAIN_HOME)} → London Euston`, from: TRAIN_HOME, to: 'EUS' };
   if (!out.children.length) out.replaceChildren(el('p', { class: 'muted small', text: 'Loading live trains…' }));
-  const results = await Promise.all(boards.map((b) => info('trains', { from: b.from, to: b.to }).catch((e) => ({ error: e.message }))));
-  if (results.some((r) => r.configured === false)) {
+  const r = await info('trains', { from: b.from, to: b.to }).catch((e) => ({ error: e.message }));
+  if (trainDir() !== dir) return; // switched direction while loading
+  if (r.configured === false) {
     out.replaceChildren(el('div', { class: 'state-note' }, el('strong', { text: 'One-off setup needed' }),
       el('p', { class: 'small', text: 'Live trains use the official National Rail feed, which needs a free key. See Help → Live trains for the 5-minute setup.' })));
     return;
   }
   const nodes = [];
-  const msgs = [...new Set(results.flatMap((r) => r.messages || []))];
+  const msgs = r.messages || [];
   if (msgs.length) nodes.push(el('div', { class: 'state-note train-msg' }, el('strong', { text: '⚠️ Disruption' }), ...msgs.slice(0, 3).map((m) => el('p', { class: 'small', text: m }))));
-  boards.forEach((b, i) => {
-    const r = results[i];
-    const card = el('div', { class: 'card' }, el('h2', { text: b.title }));
-    if (r.error) card.append(el('p', { class: 'status bad', text: r.error }));
-    else if (!r.services?.length) card.append(el('p', { class: 'muted small', text: 'No direct trains in the next two hours.' }));
-    else card.append(el('ul', { class: 'list' }, ...r.services.slice(0, 6).map(trainRow)));
-    nodes.push(card);
-  });
-  nodes.push(el('p', { class: 'muted small', text: `Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · refreshes every minute while open · National Rail Enquiries` }));
+  const card = el('div', { class: 'card' }, el('h2', { text: b.title }));
+  if (r.error) card.append(el('p', { class: 'status bad', text: r.error }));
+  else if (!r.services?.length) card.append(el('p', { class: 'muted small', text: 'No direct trains in the next two hours.' }));
+  else card.append(el('ul', { class: 'list' }, ...r.services.slice(0, 8).map(trainRow)));
+  nodes.push(card);
+  const hasLikely = (r.services || []).some((x) => x.likely && !x.platform);
+  nodes.push(el('p', { class: 'muted small', text: `Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · refreshes every minute while open · National Rail Enquiries${hasLikely ? ' · “Likely” platforms are a forecast from previous days — check the board before boarding' : ''}` }));
   out.replaceChildren(...nodes);
-  const bad = results.flatMap((r) => r.services || []).filter((x) => x.cancelled || x.late).length;
+  const bad = (r.services || []).filter((x) => x.cancelled || x.late).length;
   saveSettings({ trainBad: { n: bad, at: Date.now() } });
 }
 function trainsVisible() { return !$('train-boards')?.classList.contains('sec-off') && $('tab-life')?.classList.contains('active'); }
@@ -4125,8 +4153,7 @@ function startTrainRefresh() {
   clearInterval(trainTimer);
   trainTimer = setInterval(() => { if (document.visibilityState === 'visible' && trainsVisible()) renderTrains(); else clearInterval(trainTimer); }, 60000);
 }
-$('train-home')?.addEventListener('change', (e) => { saveSettings({ trainHome: e.target.value }); $('train-boards').replaceChildren(); renderTrains(); });
-$('train-other')?.addEventListener('change', (e) => { saveSettings({ trainOther: e.target.value.trim().toUpperCase() }); $('train-boards').replaceChildren(); renderTrains(); });
+for (const btn of document.querySelectorAll('.train-switch button')) btn.addEventListener('click', () => { if (trainDir() === btn.dataset.dir) return; saveSettings({ trainDir: btn.dataset.dir }); $('train-boards').replaceChildren(); renderTrains(); haptic(); });
 $('btn-train-refresh')?.addEventListener('click', () => { renderTrains(); haptic(); });
 
 // ----- bank holidays (GOV.UK) in the family calendar -----
@@ -5157,7 +5184,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v69';
+const APP_VERSION = 'evergreen-v70';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {

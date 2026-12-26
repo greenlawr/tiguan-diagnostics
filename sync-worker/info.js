@@ -87,10 +87,69 @@ export async function trainBoard(env, from, to) {
   if (to) { u.searchParams.set('filterCrs', to); u.searchParams.set('filterType', 'to'); }
   u.searchParams.set('timeWindow', '120');
   try {
-    return { configured: true, ...tidyBoard(await getJson(u.toString(), { headers: { 'x-apikey': env.RAIL_API_KEY } })) };
+    const board = tidyBoard(await getJson(u.toString(), { headers: { 'x-apikey': env.RAIL_API_KEY } }));
+    if (to && env.HOUSEHOLD) await learnPlatforms(env, from, to, board).catch(() => {});
+    return { configured: true, ...board };
   } catch (e) {
     return { configured: true, error: e.status === 401 || e.status === 403 ? 'National Rail refused the key — check RAIL_API_KEY' : e.status === 404 ? 'National Rail address not found — check RAIL_LDB_URL' : 'National Rail could not be reached' };
   }
+}
+
+// ---------- platform learning (the "platform predictor" idea) ----------
+// Busy stations like Euston keep the platform off the boards until minutes before
+// departure, but the same timetabled train usually leaves from the same platform.
+// Each time a platform is announced we note it against that train's departure
+// time (weekdays, Saturdays and Sundays kept apart), and for trains with no
+// platform yet we offer the most common one. Only times and platform numbers are
+// stored — nothing about the household.
+export function londonDayType(date = new Date()) {
+  const wd = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', weekday: 'short' }).format(date);
+  return wd === 'Sat' ? 'sat' : wd === 'Sun' ? 'sun' : 'wk';
+}
+const londonDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(date);
+/** Pure: updates history `h` from a board, adds `likely` to services with no platform. Returns true if `h` changed. */
+export function applyPlatformHistory(h, board, date = new Date()) {
+  h.slots = h.slots || {};
+  h.seen = h.seen || {};
+  const day = londonDayType(date);
+  const today = londonDate(date);
+  let changed = false;
+  for (const s of board.services || []) {
+    if (!s.due || !s.platform || !s.id || s.cancelled) continue;
+    const slot = `${day}|${s.due}`;
+    const tag = `${today}|${s.id}`;
+    const prev = h.seen[tag];
+    if (prev && prev.p === s.platform) continue;
+    const c = (h.slots[slot] = h.slots[slot] || {});
+    if (prev && c[prev.p]) { c[prev.p] -= 1; if (!c[prev.p]) delete c[prev.p]; } // platform changed: count the latest one
+    c[s.platform] = (c[s.platform] || 0) + 1;
+    h.seen[tag] = { p: s.platform };
+    changed = true;
+  }
+  // Only today's sightings are needed to spot platform changes.
+  for (const tag of Object.keys(h.seen)) if (!tag.startsWith(today + '|')) { delete h.seen[tag]; changed = true; }
+  for (const s of board.services || []) {
+    if (s.platform || s.cancelled || !s.due) continue;
+    const c = h.slots[`${day}|${s.due}`];
+    if (!c) continue;
+    const entries = Object.entries(c).sort((a, b) => b[1] - a[1]);
+    const total = entries.reduce((n, [, v]) => n + v, 0);
+    if (total && entries[0][1] / total >= 0.5) s.likely = { platform: entries[0][0], hits: entries[0][1], of: total };
+  }
+  return changed;
+}
+async function learnPlatforms(env, from, to, board) {
+  const key = `plathist:${from}:${to}`;
+  let h = {};
+  try { h = JSON.parse((await env.HOUSEHOLD.get(key)) || '{}'); } catch { h = {}; }
+  // Only write when something new was seen: storage writes are limited on the free plan.
+  if (applyPlatformHistory(h, board)) await env.HOUSEHOLD.put(key, JSON.stringify(h));
+}
+// Runs on a timer (see wrangler.jsonc) so platforms are learnt even when nobody has the app open.
+export const LEARN_ROUTES = [['EUS', 'BKM'], ['BKM', 'EUS']];
+export async function learnTrains(env) {
+  if (!env.RAIL_API_KEY || !env.RAIL_LDB_URL) return;
+  for (const [from, to] of LEARN_ROUTES) await trainBoard(env, from, to).catch(() => {});
 }
 
 // ---------- GOV.UK: bank holidays and foreign travel advice ----------

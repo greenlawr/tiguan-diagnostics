@@ -12,5 +12,7 @@
   "kv_namespaces": [
     { "binding": "HOUSEHOLD", "id": "f158d25f6582436197d4b3a43beb0775" }
   ],
+  // Every 5 minutes from 05:00 to 23:59 UTC: learn which platforms the Euston ⇄ Berkhamsted trains use.
+  "triggers": { "crons": ["*/5 5-23 * * *"] },
   "observability": { "enabled": true }
 }

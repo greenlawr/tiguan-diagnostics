@@ -565,6 +565,11 @@ input[type=checkbox] { accent-color: var(--accent); width: 22px; height: 22px; f
 .train-reason { color: var(--soon); }
 .train-msg { margin-bottom: 12px; }
 .train-msg p { margin: 6px 0 0; }
+.train-switch { display: flex; gap: 8px; margin-bottom: 10px; }
+.train-switch button { flex: 1; font-weight: 600; }
+.train-switch button.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.plat-live { font-weight: 800; color: var(--text, inherit); }
+.plat-likely { font-weight: 700; color: var(--soon); }
 /* Trip weather */
 .wx-row { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
 .wx-day { flex: 0 0 64px; text-align: center; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 6px 4px; }

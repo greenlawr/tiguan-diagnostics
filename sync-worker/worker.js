@@ -4,7 +4,7 @@
 // public household id. It cannot read anything you store. Deploy it free on
 // Cloudflare and bind a KV namespace called HOUSEHOLD (see README in this folder).
 
-import { handleInfo } from './info.js';
+import { handleInfo, learnTrains } from './info.js';
 import { handlePush, notifyOthers } from './push.js';
 import { dropMessage, handleInbox, deleteInbox } from './inbox.js';
 import { handleGcal } from './gcal.js';
@@ -303,5 +303,11 @@ export default {
     }
 
     return json({ error: 'method not allowed' }, 405);
+  },
+
+  // Timer (wrangler.jsonc → triggers): look at the Euston ⇄ Berkhamsted boards so
+  // platforms are learnt even when nobody has the app open.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(learnTrains(env));
   },
 };

@@ -282,11 +282,11 @@
 
       <h3 id="sec-trains">Trains</h3>
       <div class="card">
-        <p class="muted small">Live departures between your station and London Euston, both ways — delays, cancellations, platforms and disruption, straight from National Rail. Your station is only kept on this phone.</p>
-        <label class="field">Your station
-          <select id="train-home"><option value="">Choose…</option><option value="WFJ">Watford Junction</option><option value="MKC">Milton Keynes Central</option><option value="BLY">Bletchley</option><option value="LBZ">Leighton Buzzard</option><option value="TRI">Tring</option><option value="BKM">Berkhamsted</option><option value="HML">Hemel Hempstead</option><option value="APS">Apsley</option><option value="KGL">Kings Langley</option><option value="BSH">Bushey</option><option value="HRW">Harrow &amp; Wealdstone</option><option value="WMB">Wembley Central</option><option value="NMP">Northampton</option><option value="RUG">Rugby</option><option value="COV">Coventry</option><option value="BHI">Birmingham International</option><option value="BHM">Birmingham New Street</option><option value="WVH">Wolverhampton</option><option value="NUN">Nuneaton</option><option value="TAM">Tamworth</option><option value="LTV">Lichfield Trent Valley</option><option value="STA">Stafford</option><option value="SOT">Stoke-on-Trent</option><option value="CRE">Crewe</option><option value="MAN">Manchester Piccadilly</option><option value="WBQ">Warrington Bank Quay</option><option value="WGN">Wigan North Western</option><option value="PRE">Preston</option><option value="LAN">Lancaster</option><option value="LIV">Liverpool Lime Street</option><option value="CTR">Chester</option><option value="GLC">Glasgow Central</option><option value="other">Another station (enter its code)</option></select>
-        </label>
-        <label class="field" id="train-other-wrap" hidden>Station code (3 letters — on any National Rail ticket or nationalrail.co.uk)<input id="train-other" type="text" maxlength="3" autocapitalize="characters" placeholder="e.g. WFJ"></label>
+        <p class="muted small">Live Berkhamsted ⇄ London Euston departures from National Rail — delays, cancellations and platforms. Where Euston hasn't shown the platform yet, Evergreen shows the one that train usually leaves from, learnt from previous days.</p>
+        <div class="train-switch" role="tablist" aria-label="Direction">
+          <button id="train-dir-out" role="tab" data-dir="out">Berkhamsted → Euston</button>
+          <button id="train-dir-back" role="tab" data-dir="back">Euston → Berkhamsted</button>
+        </div>
         <button id="btn-train-refresh">Refresh now</button>
       </div>
       <div id="train-boards"></div>
@@ -791,7 +791,7 @@ shopping: milk, bread, eggs</pre>
     <li>Open the product's <strong>Specification</strong> tab. Copy two things: the <strong>Consumer key</strong>, and the web address for <strong>GetDepBoardWithDetails</strong> (it starts <code>https://api1.raildata.org.uk/</code>).</li>
     <li>In Cloudflare (your personal account): <strong>evergreen-sync → Settings → Variables and Secrets → Add</strong>, type <strong>Secret</strong>:
       <code>RAIL_API_KEY</code> = the consumer key, and <code>RAIL_LDB_URL</code> = the web address (up to and including <code>GetDepBoardWithDetails</code>; Evergreen adds the station).</li>
-    <li>In Life → Trains, choose your station.</li>
+    <li>Open Life → Trains and tap a direction. Euston platforms are learnt automatically from then on, so “Likely platform” forecasts improve over the first week or two.</li>
   </ol>
   <p class="muted small">Only station codes are sent (for example MKC and EUS) — nothing about you.</p>
 </details>
