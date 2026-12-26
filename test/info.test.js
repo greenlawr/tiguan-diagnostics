@@ -65,8 +65,9 @@ test('trains: not set up, then a tidy board from the National Rail feed', async 
   const { call } = await setup({ RAIL_API_KEY: 'k', RAIL_LDB_URL: 'https://api1.raildata.org.uk/x/LDBWS/api/20220120/GetDepBoardWithDetails/{crs}' });
   r = await call('trains?from=eus&to=mkc');
   assert.equal(r.status, 200);
-  assert.match(seen[0].url, /GetDepBoardWithDetails\/EUS\?.*filterCrs=MKC/);
-  assert.equal(seen[0].headers['x-apikey'], 'k');
+  const nr = seen.find((x) => /GetDepBoardWithDetails/.test(x.url));
+  assert.match(nr.url, /GetDepBoardWithDetails\/EUS\?.*filterCrs=MKC/);
+  assert.equal(nr.headers['x-apikey'], 'k');
   assert.deepEqual(r.body.services.map((s) => [s.due, s.late, s.cancelled]), [['17:24', false, false], ['17:33', true, false], ['17:40', false, true]]);
   assert.equal(r.body.messages[0], 'Disruption between Watford and Tring.');
   assert.equal((await call('trains?from=EUSTON')).status, 400);

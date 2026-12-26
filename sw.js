@@ -1,9 +1,9 @@
 // Offline support: network first (so updates arrive), cached copy when there is no signal.
-const CACHE = 'evergreen-v71';
+const CACHE = 'evergreen-v72';
 const FILES = [
   './', 'index.html', 'styles.css', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'manifest.webmanifest',
   'js/app.js', 'js/appconnect.js', 'js/ble.js', 'js/biometric.js', 'js/deliveries.js', 'js/dtc.js', 'js/elm.js', 'js/explain.js', 'js/garage.js', 'js/household.js', 'js/ical.js', 'js/icons.js',
-  'js/life.js', 'js/import.js', 'js/lost.js', 'js/family.js', 'js/eventmatch.js', 'js/cardata.js', 'js/travel.js', 'js/files.js', 'js/energy.js', 'js/inbox.js', 'js/bills.js', 'js/isotp.js', 'js/mrz.js', 'js/obd.js', 'js/photos.js', 'js/pids.js', 'js/report.js', 'js/simulator.js', 'js/sync.js', 'js/trip.js', 'js/vault.js', 'js/vehicle.js', 'js/vw.js',
+  'js/life.js', 'js/import.js', 'js/lost.js', 'js/family.js', 'js/eventmatch.js', 'js/cardata.js', 'js/travel.js', 'js/files.js', 'js/energy.js', 'js/inbox.js', 'js/bills.js', 'js/isotp.js', 'js/mrz.js', 'js/obd.js', 'js/photos.js', 'js/pids.js', 'js/report.js', 'js/simulator.js', 'js/sync.js', 'js/trip.js', 'js/vault.js', 'js/vehicle.js', 'js/vw.js', 'js/aisles.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -45,15 +45,17 @@ self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const w of wins) w.postMessage('evergreen-sync'); // if it's open, fetch the new things now
-    await self.registration.showNotification(msg.title, { body: msg.body, tag: 'evergreen-partner', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png', data: { url: './' } });
+    await self.registration.showNotification(msg.title, { body: msg.body, tag: msg.tag || 'evergreen-partner', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png', data: { url: msg.url || './' } });
   })());
 });
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const url = (event.notification.data && event.notification.data.url) || './';
+    const go = (url.match(/[?&]go=([a-z-]+)/) || [])[1];
     const open = wins.find((w) => 'focus' in w);
-    if (open) { open.postMessage('evergreen-sync'); return open.focus(); }
-    return self.clients.openWindow('./');
+    if (open) { open.postMessage('evergreen-sync'); if (go) open.postMessage('evergreen-go:' + go); return open.focus(); }
+    return self.clients.openWindow(url);
   })());
 });

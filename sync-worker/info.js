@@ -77,8 +77,68 @@ export function tidyBoard(raw) {
   const msgs = (pick(raw, 'nrccMessages', 'NrccMessages') || []).map((m) => String(m.Value || m.value || m.xhtmlMessage || m || '').replace(/<[^>]+>/g, '').trim()).filter(Boolean);
   return { station: pick(raw, 'locationName', 'LocationName') || '', generatedAt: pick(raw, 'generatedAt', 'GeneratedAt') || '', services: list, messages: msgs };
 }
+// What Platform? (whatplatform.co.uk) shows platforms early, from Realtime Trains
+// data. Its pages are read here (phones can't: browsers block it) and matched to
+// the National Rail board by departure time. Cached for a minute per route so
+// the site is asked at most once a minute however often the app refreshes.
+const WP_BASE = 'https://www.whatplatform.co.uk/';
+const unescapeHtml = (t) => t.replace(/<!--.*?-->/g, '').replace(/&amp;/g, '&').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+export function parseWhatPlatform(html) {
+  const out = [];
+  const rows = html.match(/<li[^>]*>\s*<a[^>]*href="\/service\/[^"]*"[\s\S]*?<\/li>/g) || [];
+  for (const row of rows) {
+    const time = (row.match(/<p class="font-mono[^"]*">\s*(\d{2}):?(\d{2})\s*<\/p>/) || []);
+    if (!time[1]) continue;
+    const texts = [...row.matchAll(/<p class="text-(?:sm|xs)[^"]*">([\s\S]*?)<\/p>/g)].map((m) => unescapeHtml(m[1]));
+    const sr = (row.match(/<span class="sr-only">([\s\S]*?)<\/span>/) || [])[1];
+    const srText = sr ? unescapeHtml(sr) : '';
+    const pm = srText.match(/Platform\s+([A-Za-z0-9]+)\s*,\s*([a-z ]+)/i);
+    out.push({
+      due: `${time[1]}:${time[2]}`,
+      to: texts[0] || '',
+      operator: texts[1] || '',
+      platform: pm ? pm[1] : '',
+      status: pm ? pm[2].trim().toLowerCase() : '',
+      id: (row.match(/href="\/service\/([^"?]+)/) || [])[1] || '',
+    });
+  }
+  return out;
+}
+export async function whatPlatform(from, to) {
+  const url = WP_BASE + from + (to ? '/' + to : '');
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const ck = new Request(url + (url.includes('?') ? '&' : '?') + '_evergreen=1');
+  let html = null;
+  if (cache) { const hit = await cache.match(ck); if (hit) html = await hit.text(); }
+  if (html == null) {
+    const r = await fetch(url, { headers: { ...UA, Accept: 'text/html' } });
+    if (!r.ok) throw new Error('What Platform? returned ' + r.status);
+    html = await r.text();
+    if (cache) await cache.put(ck, new Response(html, { headers: { 'Cache-Control': 'max-age=60' } }));
+  }
+  return parseWhatPlatform(html);
+}
+/** Adds What Platform?'s platform to matching National Rail services (by departure time). */
+export function mergeWhatPlatform(board, wp) {
+  const byTime = new Map();
+  for (const w of wp) if (!byTime.has(w.due)) byTime.set(w.due, w);
+  for (const s of board.services || []) {
+    const w = byTime.get(s.due);
+    if (w && w.platform) s.wp = { platform: w.platform, status: w.status };
+  }
+  return board;
+}
+
 export async function trainBoard(env, from, to) {
-  if (!env.RAIL_API_KEY || !env.RAIL_LDB_URL) return { configured: false };
+  const wpJob = whatPlatform(from, to).catch(() => null);
+  if (!env.RAIL_API_KEY || !env.RAIL_LDB_URL) {
+    // No National Rail key yet: What Platform? alone still gives times and platforms (but not delays).
+    const wp = await wpJob;
+    if (!wp) return { configured: false };
+    const board = { configured: true, source: 'whatplatform', services: wp.map((w) => ({ id: w.id, due: w.due, expected: '', platform: '', to: w.to, operator: w.operator, cancelled: false, late: false, reason: '', wp: w.platform ? { platform: w.platform, status: w.status } : undefined })), messages: [] };
+    if (to && env.HOUSEHOLD) await learnPlatforms(env, from, to, board).catch(() => {});
+    return board;
+  }
   // RAIL_LDB_URL is the departure-board address from the feed's Specification page,
   // e.g. https://api1.raildata.org.uk/…/GetDepBoardWithDetails/{crs}
   const base = env.RAIL_LDB_URL.trim();
@@ -88,9 +148,13 @@ export async function trainBoard(env, from, to) {
   u.searchParams.set('timeWindow', '120');
   try {
     const board = tidyBoard(await getJson(u.toString(), { headers: { 'x-apikey': env.RAIL_API_KEY } }));
+    const wp = await wpJob;
+    if (wp) mergeWhatPlatform(board, wp);
     if (to && env.HOUSEHOLD) await learnPlatforms(env, from, to, board).catch(() => {});
-    return { configured: true, ...board };
+    return { configured: true, source: 'nationalrail', ...board };
   } catch (e) {
+    const wp = await wpJob;
+    if (wp) return { configured: true, source: 'whatplatform', note: 'National Rail could not be reached — showing What Platform? only', services: wp.map((w) => ({ id: w.id, due: w.due, expected: '', platform: '', to: w.to, operator: w.operator, cancelled: false, late: false, reason: '', wp: w.platform ? { platform: w.platform, status: w.status } : undefined })), messages: [] };
     return { configured: true, error: e.status === 401 || e.status === 403 ? 'National Rail refused the key — check RAIL_API_KEY' : e.status === 404 ? 'National Rail address not found — check RAIL_LDB_URL' : 'National Rail could not be reached' };
   }
 }
@@ -115,21 +179,22 @@ export function applyPlatformHistory(h, board, date = new Date()) {
   const today = londonDate(date);
   let changed = false;
   for (const s of board.services || []) {
-    if (!s.due || !s.platform || !s.id || s.cancelled) continue;
+    const plat = s.platform || (s.wp && s.wp.status && s.wp.status !== 'planned' ? s.wp.platform : '');
+    if (!s.due || !plat || !s.id || s.cancelled) continue;
     const slot = `${day}|${s.due}`;
     const tag = `${today}|${s.id}`;
     const prev = h.seen[tag];
-    if (prev && prev.p === s.platform) continue;
+    if (prev && prev.p === plat) continue;
     const c = (h.slots[slot] = h.slots[slot] || {});
     if (prev && c[prev.p]) { c[prev.p] -= 1; if (!c[prev.p]) delete c[prev.p]; } // platform changed: count the latest one
-    c[s.platform] = (c[s.platform] || 0) + 1;
-    h.seen[tag] = { p: s.platform };
+    c[plat] = (c[plat] || 0) + 1;
+    h.seen[tag] = { p: plat };
     changed = true;
   }
   // Only today's sightings are needed to spot platform changes.
   for (const tag of Object.keys(h.seen)) if (!tag.startsWith(today + '|')) { delete h.seen[tag]; changed = true; }
   for (const s of board.services || []) {
-    if (s.platform || s.cancelled || !s.due) continue;
+    if (s.platform || s.cancelled || !s.due || (s.wp && s.wp.status !== 'planned')) continue;
     const c = h.slots[`${day}|${s.due}`];
     if (!c) continue;
     const entries = Object.entries(c).sort((a, b) => b[1] - a[1]);
@@ -147,8 +212,9 @@ async function learnPlatforms(env, from, to, board) {
 }
 // Runs on a timer (see wrangler.jsonc) so platforms are learnt even when nobody has the app open.
 export const LEARN_ROUTES = [['EUS', 'BKM'], ['BKM', 'EUS']];
-export async function learnTrains(env) {
-  if (!env.RAIL_API_KEY || !env.RAIL_LDB_URL) return;
+export async function learnTrains(env, date = new Date()) {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', hourCycle: 'h23' }).format(date));
+  if (hour < 5) return; // no trains to learn from overnight
   for (const [from, to] of LEARN_ROUTES) await trainBoard(env, from, to).catch(() => {});
 }
 

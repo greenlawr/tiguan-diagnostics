@@ -788,3 +788,25 @@ input[type=checkbox]:checked { animation: evg-pop .25s ease; }
 #home-tiles .tile-badge { position: absolute; top: 0; left: calc(50% + 14px); min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 22px; text-align: center; color: #fff; background: var(--brand); box-shadow: 0 0 0 2px var(--bg); }
 #home-tiles .tile-badge.soon { background: #d98a00; }
 #home-tiles .tile-badge.urgent { background: #d22f27; }
+
+/* Trains: status + alert bell, alerts list */
+.train-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.train-bell { min-height: 36px; min-width: 36px; padding: 4px 6px; background: none; border: 1px solid transparent; font-size: 18px; opacity: .55; }
+.train-bell.on { opacity: 1; border-color: var(--line); background: var(--btn); }
+.train-alert-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.train-alert-row strong { flex: 1 1 100%; }
+.train-alert-row select { flex: 1; min-width: 0; }
+/* Home: next train */
+.next-train h2 { font-size: 16px; margin: 0; }
+.next-train-flip { width: auto; font-size: 20px; padding: 4px 10px; min-height: 36px; }
+.list.compact li { padding: 6px 0; }
+/* Shopping: aisles + in-the-shop mode */
+.aisle-h { display: flex; justify-content: space-between; align-items: baseline; font-weight: 700; font-size: 14px; padding: 12px 0 4px; border-bottom: 0 !important; }
+.aisle-h.aisle-done { opacity: .55; }
+.shop-row.done { opacity: .6; }
+.shop-mode-btn { width: 100%; margin: 10px 0 4px; }
+.shop-mode .shop-row { padding: 12px 0; }
+.shop-mode .shop-row .name { font-size: 20px; }
+.shop-mode .shop-row input[type=checkbox] { width: 30px; height: 30px; }
+.shop-mode .aisle-h { font-size: 17px; }
+.shop-mode #shared-hint, .shop-mode #shared-input, .shop-mode #btn-shared-add { display: none; }

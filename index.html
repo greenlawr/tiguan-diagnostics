@@ -282,7 +282,7 @@
 
       <h3 id="sec-trains">Trains</h3>
       <div class="card">
-        <p class="muted small">Live Berkhamsted ⇄ London Euston departures from National Rail — delays, cancellations and platforms. Where Euston hasn't shown the platform yet, Evergreen shows the one that train usually leaves from, learnt from previous days.</p>
+        <p class="muted small">Live Berkhamsted ⇄ London Euston departures. Platforms come from National Rail, or earlier from What Platform? (Realtime Trains data) — and if neither has one yet, the platform that train usually uses. Tap 🔕 next to a train to get a "leave now" notification before it goes.</p>
         <div class="train-switch" role="tablist" aria-label="Direction">
           <button id="train-dir-out" role="tab" data-dir="out">Berkhamsted → Euston</button>
           <button id="train-dir-back" role="tab" data-dir="back">Euston → Berkhamsted</button>
@@ -531,6 +531,7 @@
           <input id="shared-input" type="text" placeholder="Add an item…" style="flex:1;min-width:0">
           <button id="btn-shared-add" class="primary" style="width:auto">Add</button>
         </div>
+        <button id="btn-shop-mode" class="shop-mode-btn" hidden>🛒 I'm in the shop</button>
         <ul id="shared-list" class="list"></ul>
         <button id="btn-shared-clear" class="link" hidden>Clear ticked items</button>
       </div>
@@ -679,6 +680,16 @@ shopping: milk, bread, eggs</pre>
         <button id="btn-backup" class="primary">Save encrypted backup</button>
         <button id="btn-restore">Restore from a backup</button>
         <input id="restore-file" type="file" accept="application/json,.json" hidden>
+        <div class="state-note" id="autobackup-box" style="margin:12px 0">
+          <strong>Automatic weekly backup</strong>
+          <p class="small">Once a week Evergreen copies your private things (including photos) to your sync server, encrypted with your shared-space key rather than your passphrase — so if you ever forget your passphrase, rejoin with the household code and restore it here. That key is also on your partner's phone; Evergreen only offers each person their own backup.</p>
+          <label class="check"><input type="checkbox" id="autobackup-on" checked> <span>Back up automatically every week</span></label>
+          <p id="autobackup-when" class="muted small"></p>
+          <div class="row" style="display:flex;gap:8px;flex-wrap:wrap">
+            <button id="btn-autobackup-now">Back up now</button>
+            <button id="btn-autobackup-restore">Restore automatic backup</button>
+          </div>
+        </div>
         <button id="btn-bio-enable" hidden>Turn on fingerprint / Face ID unlock</button>
         <button id="btn-bio-disable" hidden>Turn off fingerprint / Face ID unlock</button>
         <button id="btn-change-pass">Change passphrase</button>
@@ -787,7 +798,7 @@ shopping: milk, bread, eggs</pre>
 <h3>Live information (optional keys)</h3>
 <details class="card" id="trains-help">
   <summary>Live trains (setting up)</summary>
-  <p>Live trains use National Rail's official feed. It's free, but needs a key, once:</p>
+  <p>Times and early platforms from What Platform? work straight away. For delays and cancellations (and in your leave-now alerts), add National Rail's official feed — it's free, but needs a key, once:</p>
   <ol>
     <li>Register at <strong>raildata.org.uk</strong> (Rail Data Marketplace) and sign in.</li>
     <li>Find the product <strong>“Live Departure Board”</strong> (National Rail Enquiries) and subscribe — it's free.</li>

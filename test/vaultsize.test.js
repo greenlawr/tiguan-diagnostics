@@ -29,3 +29,19 @@ test('many saves in a row share one write, and the last value wins', async () =>
   await again.unlock('correct horse battery');
   assert.equal(again.get('n'), 49);
 });
+
+test('snapshot and replaceData keep the passphrase', async () => {
+  const { Vault } = await import('../js/vault.js');
+  const mem = new Map();
+  const storage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
+  const v = new Vault(storage);
+  await v.setup('correct horse', { a: 1 });
+  const snap = v.snapshot();
+  snap.a = 2;
+  assert.equal(v.get('a'), 1); // a copy, not the live data
+  await v.replaceData({ b: 3 });
+  const v2 = new Vault(storage);
+  await v2.unlock('correct horse');
+  assert.equal(v2.get('b'), 3);
+  assert.equal(v2.get('a', null), null);
+});

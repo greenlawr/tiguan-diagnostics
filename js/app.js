@@ -29,6 +29,7 @@ import { tripChecks, tripStatus, tripCalendarRows, timeline, matchTrip, countryC
 import { BILL_TYPES, BILL_ICON, CAN_SWITCH, COMPARE_LINKS, contractNudge, priceChange, councilTax, POLICY_KINDS, policyLabel, policyIcon, guessPolicyKind, INSURANCE_COMPARE, policyNudge } from './bills.js';
 import { makeInboxKeys, newInboxId, unseal, inboxAddress } from './inbox.js';
 import { capFor, nextCap, tariffCost, compareTariffs, yearlyFromReadings, TYPICAL, REGIONS } from './energy.js';
+import { groupByAisle, aisleLabel } from './aisles.js';
 import { uploadSharedFile, downloadSharedFile, deleteSharedFile, savePrivateFile, loadPrivateFile, deletePrivateFile, exportPrivateFiles, importPrivateFiles, checkFileSize } from './files.js';
 
 const haptic = (ms = 12) => { try { navigator.vibrate?.(ms); } catch { /* unsupported */ } };
@@ -1835,6 +1836,40 @@ function briefingCard(items) {
   return card;
 }
 
+// ----- home: next train (Berkhamsted → Euston in the morning, back after midday) -----
+let homeTrain = { at: 0, dir: '', board: null };
+let homeTrainDir = null; // tapping ⇄ flips it until the app is reopened
+function nextTrainCard() {
+  if (!paired()) return null;
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
+  if (hour < 5) return null;
+  const dir = homeTrainDir || (hour < 12 ? 'out' : 'back');
+  const route = dir === 'back' ? { from: 'EUS', to: 'BKM', title: 'Euston → Berkhamsted' } : { from: 'BKM', to: 'EUS', title: 'Berkhamsted → Euston' };
+  const flip = el('button', { class: 'link next-train-flip', type: 'button', text: '⇄', 'aria-label': 'Other direction' });
+  flip.addEventListener('click', (e) => { e.stopPropagation(); homeTrainDir = dir === 'back' ? 'out' : 'back'; renderHome(); });
+  const body = el('div', { class: 'next-train-body' });
+  const card = el('div', { class: 'card next-train tappable' }, el('div', { class: 'line' }, el('h2', { text: `🚆 Next trains · ${route.title}` }), flip), body);
+  card.addEventListener('click', () => { saveSettings({ trainDir: dir }); goLife('trains'); });
+  const draw = (board) => {
+    if (!board) { body.replaceChildren(el('p', { class: 'muted small', text: 'Loading…' })); return; }
+    if (board.configured === false || board.error) { body.replaceChildren(el('p', { class: 'muted small', text: board.error || 'Live trains need setting up — see Help → Live trains.' })); return; }
+    const list = (board.services || []).slice(0, 3);
+    if (!list.length) { body.replaceChildren(el('p', { class: 'muted small', text: 'No direct trains in the next two hours.' })); return; }
+    body.replaceChildren(el('ul', { class: 'list compact' }, ...list.map((x) => el('li', {}, el('div', { class: 'line' },
+      el('div', {}, el('span', { class: 'train-time', text: x.due }), ' ', platformBadge(x)),
+      x.cancelled ? el('span', { class: 'tag urgent', text: 'Cancelled' }) : x.late ? el('span', { class: 'tag soon', text: /^\d/.test(x.expected) ? `Exp ${x.expected}` : 'Delayed' }) : x.expected ? el('span', { class: 'tag ok', text: 'On time' }) : null)))));
+  };
+  const fresh = homeTrain.dir === dir && Date.now() - homeTrain.at < 60000;
+  draw(homeTrain.dir === dir ? homeTrain.board : null);
+  if (!fresh) {
+    homeTrain = { ...homeTrain, at: Date.now(), dir };
+    info('trains', { from: route.from, to: route.to }).catch((e) => ({ error: e.message })).then((board) => {
+      homeTrain = { at: Date.now(), dir, board };
+      if (card.isConnected) draw(board);
+    });
+  }
+  return card;
+}
 function renderDashboard() {
   const out = $('dashboard');
   if (!out) return;
@@ -1852,6 +1887,8 @@ function renderDashboard() {
   items.push(...collectExtraReminders());
   items.sort((a, b) => a.days - b.days);
   out.replaceChildren(briefingCard(items));
+  const nt = nextTrainCard();
+  if (nt) out.append(nt);
   renderTiles();
   out.append(el('h3', { class: 'home-h', text: 'Shortcuts' }), HOME_TILES_EL);
   const editTiles = el('button', { class: 'link tiles-edit', type: 'button', text: 'Choose shortcuts' });
@@ -2809,34 +2846,68 @@ $('my-name').addEventListener('input', (e) => persistMyName(e.target.value.trim(
 $('partner-name').addEventListener('input', (e) => persistPartnerName(e.target.value.trim()));
 $('partner-name').addEventListener('change', () => setTimeout(refreshPushLabel, 1500));
 
+let shopMode = false;
+let wakeLock = null;
+function shopRow(it) {
+  const box = el('input', { type: 'checkbox' });
+  box.checked = !!it.done;
+  box.addEventListener('change', () => { const all = store.load(SHARED_KEY, {}); all[it.id] = { ...all[it.id], done: box.checked, updatedAt: stamp(all[it.id]) }; store.save(SHARED_KEY, all); if (box.checked) haptic(); renderShared(); scheduleSync(); });
+  const label = el('span', { class: 'name', text: it.text });
+  if (it.done) label.style.textDecoration = 'line-through';
+  const row = el('li', { class: 'shop-row' + (it.done ? ' done' : '') }, el('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, box, label));
+  if (it.photo) {
+    const thumb = el('img', { class: 'shop-thumb', src: it.photo, alt: 'Photo of ' + it.text });
+    thumb.addEventListener('click', () => openPhotoViewer(it.photo, it.text, shopMode ? null : () => setShopPhoto(it.id, null), it.photoBlob));
+    row.append(thumb);
+  }
+  if (!shopMode) {
+    const cam = el('button', { class: 'shop-cam', text: '📷', 'aria-label': (it.photo ? 'Change photo for ' : 'Add a photo to ') + it.text });
+    cam.addEventListener('click', () => pickShopPhoto(it.id));
+    // Deleting drops the photo too, so removed items don't keep using shared space.
+    const del = el('button', { class: 'del', text: '✕', 'aria-label': 'Remove ' + it.text });
+    del.addEventListener('click', () => { sharedRemove(it.id); renderShared(); scheduleSync(); });
+    row.append(cam, del);
+  }
+  return row;
+}
 function renderShared() {
   const items = store.load(SHARED_KEY, {});
   const list = $('shared-list');
   list.replaceChildren();
+  list.classList.toggle('shop-mode', shopMode);
+  $('shared-card').classList.toggle('shop-mode', shopMode);
   const visible = Object.values(items).filter((i) => !i.deleted && (i.type || 'shop') === 'shop').sort((a, b) => a.updatedAt - b.updatedAt);
-  for (const it of visible) {
-    const box = el('input', { type: 'checkbox' });
-    box.checked = !!it.done;
-    box.addEventListener('change', () => { const all = store.load(SHARED_KEY, {}); all[it.id] = { ...all[it.id], done: box.checked, updatedAt: stamp(all[it.id]) }; store.save(SHARED_KEY, all); renderShared(); scheduleSync(); });
-    const label = el('span', { class: 'name', text: it.text });
-    if (it.done) label.style.textDecoration = 'line-through';
-    const del = el('button', { class: 'del', text: '✕', 'aria-label': 'Remove ' + it.text });
-    // Deleting drops the photo too, so removed items don't keep using shared space.
-    del.addEventListener('click', () => { sharedRemove(it.id); renderShared(); scheduleSync(); });
-    const row = el('li', { class: 'shop-row' }, el('label', { class: 'check', style: 'margin:0;flex:1;min-width:0' }, box, label));
-    if (it.photo) {
-      const thumb = el('img', { class: 'shop-thumb', src: it.photo, alt: 'Photo of ' + it.text });
-      thumb.addEventListener('click', () => openPhotoViewer(it.photo, it.text, () => setShopPhoto(it.id, null), it.photoBlob));
-      row.append(thumb);
-    }
-    const cam = el('button', { class: 'shop-cam', text: '📷', 'aria-label': (it.photo ? 'Change photo for ' : 'Add a photo to ') + it.text });
-    cam.addEventListener('click', () => pickShopPhoto(it.id));
-    row.append(cam, del);
-    list.append(row);
+  // Grouped by aisle, in the order you walk round a supermarket; ticked items sink to the bottom of their aisle.
+  const groups = groupByAisle(visible);
+  for (const [id, group] of groups) {
+    const left = group.filter((i) => !i.done).length;
+    if (groups.length > 1 || shopMode) list.append(el('li', { class: 'aisle-h' + (left ? '' : ' aisle-done') }, el('span', { text: aisleLabel(id) }), el('span', { class: 'muted small', text: left ? `${left} to get` : '✓ done' })));
+    for (const it of [...group.filter((i) => !i.done), ...group.filter((i) => i.done)]) list.append(shopRow(it));
   }
   if (!visible.length) list.append(el('li', { class: 'muted small', text: 'Nothing on the list.' }));
   $('btn-shared-clear').hidden = !visible.some((i) => i.done);
+  const btn = $('btn-shop-mode');
+  btn.hidden = !visible.length && !shopMode;
+  btn.textContent = shopMode ? '✓ Finished shopping' : "🛒 I'm in the shop";
+  btn.classList.toggle('primary', shopMode);
+  const allDone = visible.length && visible.every((i) => i.done);
+  if (shopMode && allDone && !renderShared.cheered) toast('All done — everything is ticked off 🎉');
+  renderShared.cheered = !!allDone;
 }
+$('btn-shop-mode')?.addEventListener('click', async () => {
+  shopMode = !shopMode;
+  // Keep the screen on while shopping (where the phone allows it).
+  try {
+    if (shopMode && 'wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+    else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { /* not allowed — fine */ }
+  if (!shopMode && store.load(SHARED_KEY, {}) && Object.values(store.load(SHARED_KEY, {})).some((i) => i.done && !i.deleted && (i.type || 'shop') === 'shop')) {
+    toast('Clear the ticked items?', { actionLabel: 'Clear', onAction: () => $('btn-shared-clear').click(), ms: 8000 });
+  }
+  renderShared();
+  if (shopMode) $('shared-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  haptic();
+});
 // ----- photos on shopping items -----
 // Each photo is kept twice: a small thumbnail inside the (encrypted) shared item,
 // so the list shows it instantly and offline, and a sharp full-size copy as an
@@ -3221,6 +3292,91 @@ $('btn-backup').addEventListener('click', async () => {
   URL.revokeObjectURL(url);
   setStatus('security-status', 'Backup saved (including photos). Keep it safe — it needs your passphrase to open.');
 });
+// ----- automatic weekly backup (to your sync server) -----
+// The vault's contents (minus the shared items, which live on the server anyway),
+// private photos and private files, encrypted with the household key as a shared
+// file. A small pointer item in the shared space ("type: backup") says whose it
+// is and where it is, so it can be found again from a freshly reset phone.
+const BACKUP_EVERY_MS = 7 * 86400000;
+const BACKUP_MAX_BYTES = 9.5 * 1024 * 1024;
+const backupItemId = (name) => 'backup-' + fnv(String(name || 'me').trim().toLowerCase());
+function backupPointers() { return Object.values(store.load(SHARED_KEY, {})).filter((i) => i.type === 'backup' && !i.deleted && i.blobId); }
+function renderAutoBackup() {
+  const s = settings();
+  if (!$('autobackup-on')) return;
+  $('autobackup-on').checked = !s.autoBackupOff;
+  const mine = backupPointers().find((p) => p.id === backupItemId(myName()));
+  $('autobackup-when').textContent = !paired() ? 'Needs Settings → Sharing set up.'
+    : mine ? `Last backup: ${new Date(mine.at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${mine.partial ? ' (without photos and files — too large)' : ''}.` : 'No automatic backup yet.';
+}
+async function autoBackup(force = false) {
+  const s = settings();
+  if (vault.locked || !paired() || (!force && s.autoBackupOff)) return false;
+  if (!force && Date.now() - (s.lastAutoBackup || 0) < BACKUP_EVERY_MS) return false;
+  const data = vault.snapshot();
+  delete data[SHARED_KEY];
+  let bundle = { app: 'evergreen-autobackup', v: 1, at: Date.now(), by: myName(), data, photos: await exportAllPhotos().catch(() => ({})), files: await exportPrivateFiles().catch(() => ({})) };
+  let bytes = new TextEncoder().encode(JSON.stringify(bundle));
+  if (bytes.length > BACKUP_MAX_BYTES) { bundle = { ...bundle, photos: {}, files: {}, partial: true }; bytes = new TextEncoder().encode(JSON.stringify(bundle)); }
+  if (bytes.length > BACKUP_MAX_BYTES) throw new Error('Your private data is too large for an automatic backup — use “Save encrypted backup” instead.');
+  const meta = await uploadSharedFile({ serverUrl: s.syncUrl, code: s.householdCode, file: new File([bytes], 'evergreen-backup.json', { type: 'application/json' }) });
+  const id = backupItemId(myName());
+  const all = store.load(SHARED_KEY, {});
+  const prev = all[id];
+  all[id] = { id, type: 'backup', by: myName(), at: bundle.at, blobId: meta.blobId, size: meta.size, partial: !!bundle.partial, updatedAt: stamp(prev) };
+  store.save(SHARED_KEY, all);
+  saveSettings({ lastAutoBackup: bundle.at });
+  scheduleSync();
+  if (prev?.blobId && prev.blobId !== meta.blobId) dropFiles([{ blobId: prev.blobId }], 60000); // after the new pointer has synced
+  renderAutoBackup();
+  return true;
+}
+$('autobackup-on')?.addEventListener('change', (e) => { saveSettings({ autoBackupOff: !e.target.checked }); renderAutoBackup(); if (e.target.checked) autoBackup().catch(() => {}); });
+$('btn-autobackup-now')?.addEventListener('click', async (e) => {
+  e.target.disabled = true;
+  setStatus('security-status', 'Backing up…');
+  try { await autoBackup(true); setStatus('security-status', 'Backed up to your sync server ✓'); haptic(); } catch (err) { setStatus('security-status', 'Backup failed: ' + err.message, true); } finally { e.target.disabled = false; }
+});
+$('btn-autobackup-restore')?.addEventListener('click', async () => {
+  if (!paired()) return setStatus('security-status', 'Join your shared space first (Settings → Sharing), then restore.', true);
+  await Promise.race([syncNow(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {});
+  const list = backupPointers().sort((a, b) => b.at - a.at);
+  if (!list.length) return setStatus('security-status', 'No automatic backups found in your shared space.', true);
+  const mineFirst = list.sort((a, b) => (b.id === backupItemId(myName())) - (a.id === backupItemId(myName())));
+  const body = el('div', {}, el('h2', { text: 'Restore a backup' }), el('p', { class: 'muted small', text: 'This replaces the private things on this phone with the backup. Shared things are not affected.' }));
+  for (const p of mineFirst) {
+    const b = el('button', { class: 'big', text: `${p.by}'s backup — ${new Date(p.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${p.partial ? ' (no photos)' : ''}` });
+    b.addEventListener('click', async () => {
+      if (p.by !== myName() && !confirm(`This is ${p.by}'s backup, not yours (${myName()}). Restore it anyway?`)) return;
+      if (!confirm('Replace the private things on this phone with this backup?')) return;
+      closeSheet();
+      setStatus('security-status', 'Restoring…');
+      try {
+        const s = settings();
+        const blob = await downloadSharedFile({ serverUrl: s.syncUrl, code: s.householdCode, blobId: p.blobId, type: 'application/json' });
+        const bundle = JSON.parse(await blob.text());
+        if (bundle.app !== 'evergreen-autobackup' || !bundle.data) throw new Error('not a backup');
+        const now = vault.snapshot();
+        const restoredSettings = bundle.data[SETTINGS_KEY] || {};
+        const data = { ...bundle.data, [SHARED_KEY]: now[SHARED_KEY] || {}, [SETTINGS_KEY]: { ...restoredSettings, syncUrl: s.syncUrl, householdCode: s.householdCode, pushOn: false, lastAutoBackup: Date.now() } };
+        await vault.replaceData(data);
+        if (bundle.photos) await importAllPhotos(bundle.photos).catch(() => {});
+        if (bundle.files) await importPrivateFiles(bundle.files).catch(() => {});
+        await initAll();
+        if (trainAlerts().length) saveSettings({ trainAlerts: [] }); // they belonged to the old phone; set them again with the bell
+        setStatus('security-status', 'Backup restored ✓ Turn notifications back on in Settings if you use them.');
+        haptic();
+      } catch (err) {
+        setStatus('security-status', 'Could not restore that backup: ' + (err.message || 'unknown problem'), true);
+      }
+    });
+    body.append(b);
+  }
+  const cancel = el('button', { text: 'Cancel' });
+  cancel.addEventListener('click', closeSheet);
+  body.append(cancel);
+  openSheet(body);
+});
 $('btn-restore').addEventListener('click', () => $('restore-file').click());
 $('restore-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];
@@ -3366,6 +3522,7 @@ function handleLaunchParams() {
   if (![...q.keys()].length) return;
   const action = q.get('action');
   const importPayload = q.get('import');
+  if (q.get('go') === 'trains') { history.replaceState(null, '', location.pathname); goLife('trains'); return; }
   const hasShared = q.has('title') || q.has('text') || q.has('url');
   history.replaceState(null, '', location.pathname); // don't repeat on refresh
   if (importPayload) {
@@ -4099,21 +4256,33 @@ const STATIONS = [
 ];
 const stationName = (crs) => (STATIONS.find(([c]) => c === crs) || [])[1] || crs;
 let trainTimer = null;
-function trainRow(s) {
+function trainRow(s, ctx = null) {
   const status = s.cancelled ? el('span', { class: 'tag urgent', text: 'Cancelled' })
     : s.late ? el('span', { class: 'tag soon', text: /^\d/.test(s.expected) ? `Exp ${s.expected}` : 'Delayed' })
-      : el('span', { class: 'tag ok', text: 'On time' });
+      : s.expected ? el('span', { class: 'tag ok', text: 'On time' }) : null;
+  let bell = null;
+  if (ctx) {
+    const on = trainAlerts().some((a) => a.from === ctx.from && a.to === ctx.to && a.time === s.due);
+    bell = el('button', { class: 'train-bell' + (on ? ' on' : ''), text: on ? '🔔' : '🔕', 'aria-label': (on ? 'Stop alerts for the ' : 'Alert me before the ') + s.due });
+    bell.addEventListener('click', (e) => { e.stopPropagation(); toggleTrainAlert(ctx.from, ctx.to, s.due); });
+  }
   return el('li', { class: 'train' + (s.cancelled ? ' cancelled' : '') },
     el('div', { class: 'line' },
       el('div', {}, el('div', { class: 'name' }, el('span', { class: 'train-time', text: s.due }), ` ${s.to || ''}`),
         el('div', { class: 'sub' }, platformBadge(s), s.operator ? ` · ${s.operator}` : ''),
         s.reason ? el('div', { class: 'sub train-reason', text: s.reason.charAt(0).toUpperCase() + s.reason.slice(1) }) : null),
-      status));
+      el('div', { class: 'train-right' }, status, bell)));
 }
-// The platform as shown on the boards, or (Euston often hides it until the last
-// minutes) the one this train usually uses, learnt by the sync server.
+// Platform, best source first: the National Rail board; What Platform? (often
+// minutes earlier at Euston); or the one this train usually uses, learnt by the
+// sync server from previous days.
 function platformBadge(s) {
   if (s.platform) return el('span', { class: 'plat plat-live', text: `Platform ${s.platform}` });
+  if (s.wp) {
+    const st = s.wp.status || '';
+    const firm = st && st !== 'planned';
+    return el('span', { class: 'plat ' + (firm ? 'plat-live' : 'plat-likely'), title: 'From What Platform?', text: `Platform ${s.wp.platform}${st ? ` · ${st}` : ''}` });
+  }
   if (s.likely) return el('span', { class: 'plat plat-likely', title: `Used ${s.likely.hits} of the last ${s.likely.of} times`, text: `Likely platform ${s.likely.platform}` });
   return el('span', { class: 'plat', text: 'Platform not yet shown' });
 }
@@ -4142,13 +4311,68 @@ async function renderTrains() {
   const card = el('div', { class: 'card' }, el('h2', { text: b.title }));
   if (r.error) card.append(el('p', { class: 'status bad', text: r.error }));
   else if (!r.services?.length) card.append(el('p', { class: 'muted small', text: 'No direct trains in the next two hours.' }));
-  else card.append(el('ul', { class: 'list' }, ...r.services.slice(0, 8).map(trainRow)));
+  else card.append(el('ul', { class: 'list' }, ...r.services.slice(0, 8).map((x) => trainRow(x, b))));
   nodes.push(card);
-  const hasLikely = (r.services || []).some((x) => x.likely && !x.platform);
-  nodes.push(el('p', { class: 'muted small', text: `Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · refreshes every minute while open · National Rail Enquiries${hasLikely ? ' · “Likely” platforms are a forecast from previous days — check the board before boarding' : ''}` }));
+  nodes.push(trainAlertsCard());
+  const hasLikely = (r.services || []).some((x) => x.likely && !x.platform && !x.wp);
+  const hasWp = (r.services || []).some((x) => x.wp);
+  const src = r.source === 'whatplatform'
+    ? 'What Platform? (Realtime Trains data) — delays and cancellations will show once the National Rail key is set up'
+    : `National Rail Enquiries${hasWp ? ' + What Platform?' : ''}`;
+  nodes.push(el('p', { class: 'muted small', text: `Updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · refreshes every minute while open · ${src}${r.note ? ' · ' + r.note : ''}${hasLikely ? ' · “Likely” platforms are a forecast from previous days — check the board before boarding' : ''}` }));
   out.replaceChildren(...nodes);
   const bad = (r.services || []).filter((x) => x.cancelled || x.late).length;
   saveSettings({ trainBad: { n: bad, at: Date.now() } });
+}
+// ----- "leave now" train alerts -----
+// Saved on this phone and sent to the sync server, which checks every five
+// minutes and notifies this phone shortly before the train.
+const trainAlerts = () => settings().trainAlerts || [];
+const DAY_LABEL = { wk: 'Weekdays', all: 'Every day', we: 'Weekends', sat: 'Saturdays', sun: 'Sundays' };
+async function trainAlertRequest(alerts) {
+  const s = settings();
+  const h = await householdId(s.householdCode);
+  const res = await fetch(`${s.syncUrl.replace(/\/+$/, '')}/trainalert?h=${h}`, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Evergreen-Token': await writeToken(s.householdCode) }, body: JSON.stringify({ device: deviceId(), alerts }) });
+  if (res.status === 404) throw new Error('Your sync server is still updating — try again in a few minutes.');
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.error || `the server returned ${res.status}`);
+  return j;
+}
+async function saveTrainAlerts(list) {
+  if (!paired()) { toast('Set up Settings → Sharing first — alerts come from your sync server.'); return false; }
+  if (list.length && !(settings().pushOn && pushSupported() && Notification.permission === 'granted')) {
+    await turnOnPush().catch(() => {});
+    if (!(settings().pushOn && Notification.permission === 'granted')) { toast('Turn on notifications (Settings → Notifications) to get train alerts.'); return false; }
+  }
+  try {
+    await trainAlertRequest(list);
+    saveSettings({ trainAlerts: list });
+    return true;
+  } catch (e) { toast('Could not save the alert: ' + e.message); return false; }
+}
+async function toggleTrainAlert(from, to, time) {
+  const list = trainAlerts();
+  const i = list.findIndex((a) => a.from === from && a.to === to && a.time === time);
+  const day = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', weekday: 'short' }).format(new Date());
+  const next = i >= 0 ? list.filter((_, j) => j !== i) : [...list, { from, to, time, days: ['Sat', 'Sun'].includes(day) ? 'we' : 'wk', lead: 15 }].slice(-6);
+  if (await saveTrainAlerts(next)) { haptic(); toast(i >= 0 ? `Alert for the ${time} removed` : `🔔 You'll get a notification 15 minutes before the ${time}, with its platform`); renderTrains(); }
+}
+function trainAlertsCard() {
+  const list = trainAlerts();
+  const card = el('details', { class: 'card inner', id: 'train-alerts' }, el('summary', { text: `🔔 Leave-now alerts${list.length ? ` (${list.length})` : ''}` }));
+  if (!list.length) card.append(el('p', { class: 'muted small', text: 'Tap the bell next to a train to get a notification before it leaves — on time or not, and which platform. Handy for your usual train.' }));
+  list.forEach((a, i) => {
+    const days = el('select', { 'aria-label': 'Which days' }, ...Object.entries(DAY_LABEL).map(([v, t]) => new Option(t, v, false, a.days === v)));
+    const lead = el('select', { 'aria-label': 'How long before' }, ...[5, 10, 15, 20, 30, 45, 60].map((m) => new Option(`${m} min before`, m, false, a.lead === m)));
+    const del = el('button', { class: 'del', text: '✕', 'aria-label': `Remove alert for the ${a.time}` });
+    const update = async (patch) => { const next = trainAlerts().map((x, j) => (j === i ? { ...x, ...patch } : x)); if (await saveTrainAlerts(next)) toast('Alert updated ✓'); };
+    days.addEventListener('change', () => update({ days: days.value }));
+    lead.addEventListener('change', () => update({ lead: Number(lead.value) }));
+    del.addEventListener('click', async () => { if (await saveTrainAlerts(trainAlerts().filter((_, j) => j !== i))) { toast('Alert removed'); renderTrains(); } });
+    card.append(el('div', { class: 'train-alert-row' }, el('strong', { text: `${a.time} ${stationName(a.from).replace('London ', '')} → ${stationName(a.to).replace('London ', '')}` }), days, lead, del));
+  });
+  if (list.length) card.open = true;
+  return card;
 }
 function trainsVisible() { return !$('train-boards')?.classList.contains('sec-off') && $('tab-life')?.classList.contains('active'); }
 function startTrainRefresh() {
@@ -4393,7 +4617,10 @@ function refreshPushLabel() {
   navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => sub && pushRequest('subscribe', { device: deviceId(), label: partnerName() === 'Partner' ? 'Your partner' : partnerName(), sub: sub.toJSON() })).catch(() => {});
 }
 // A notification was tapped, or arrived while open → fetch the new things now.
-navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data === 'evergreen-sync' && !vault.locked) { syncNow(); checkInbox(true); } });
+navigator.serviceWorker?.addEventListener('message', (e) => {
+  if (e.data === 'evergreen-sync' && !vault.locked) { syncNow(); checkInbox(true); }
+  if (e.data === 'evergreen-go:trains' && !vault.locked) goLife('trains');
+});
 
 // ----- parcels from your email, collected from your sync server's sealed inbox -----
 const INBOX_ITEM = 'xinbox';
@@ -5186,7 +5413,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v71';
+const APP_VERSION = 'evergreen-v72';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {
@@ -5266,6 +5493,8 @@ async function initAll() {
   initLifeSections();
   renderHome();
   $('conn').style.display = 'none'; // Home is the default screen
+  renderAutoBackup();
+  setTimeout(() => autoBackup().catch((e) => log('info', 'Auto backup: ' + e.message)), 30000);
   refreshBiometricButtons();
   refreshWipeAfterUI();
   if (!bluetoothSupported()) {

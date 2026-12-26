@@ -163,6 +163,19 @@ export class Vault {
     return this._queued;
   }
 
+  /** Everything stored, unencrypted (only while unlocked) — for the automatic backup. */
+  snapshot() {
+    if (this.locked) throw new Error('Vault is locked.');
+    return JSON.parse(JSON.stringify(this.data));
+  }
+
+  /** Replace everything with `data`, kept under the current passphrase. */
+  async replaceData(data) {
+    if (this.locked) throw new Error('Vault is locked.');
+    this.data = data;
+    await this._persist();
+  }
+
   /** The encrypted blob, for the user to download as a backup. */
   backupBlob() {
     return this._readBlob();
