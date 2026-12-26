@@ -4124,6 +4124,8 @@ async function renderTrains() {
   if (!out) return;
   const dir = trainDir();
   for (const b of document.querySelectorAll('.train-switch button')) { const on = b.dataset.dir === dir; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); }
+  const wp = $('train-whatplatform');
+  if (wp) wp.href = `https://www.whatplatform.co.uk/${dir === 'back' ? 'EUS/BKM' : 'BKM/EUS'}`;
   if (!paired()) { out.replaceChildren(el('p', { class: 'muted small', text: 'Live trains come through your sync server — set up Settings → Sharing first.' })); return; }
   const b = dir === 'back' ? { title: `London Euston → ${stationName(TRAIN_HOME)}`, from: 'EUS', to: TRAIN_HOME } : { title: `${stationName(TRAIN_HOME)} → London Euston`, from: TRAIN_HOME, to: 'EUS' };
   if (!out.children.length) out.replaceChildren(el('p', { class: 'muted small', text: 'Loading live trains…' }));
@@ -5184,7 +5186,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v70';
+const APP_VERSION = 'evergreen-v71';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {

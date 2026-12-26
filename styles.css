@@ -568,6 +568,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 22px; height: 22px; f
 .train-switch { display: flex; gap: 8px; margin-bottom: 10px; }
 .train-switch button { flex: 1; font-weight: 600; }
 .train-switch button.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+a.button { display: inline-flex; align-items: center; justify-content: center; font-weight: 600; color: var(--on-accent); background: var(--accent); border: 1px solid var(--accent); border-radius: 12px; padding: 11px 16px; min-height: 48px; text-decoration: none; }
 .plat-live { font-weight: 800; color: var(--text, inherit); }
 .plat-likely { font-weight: 700; color: var(--soon); }
 /* Trip weather */
