@@ -30,6 +30,7 @@ import { BILL_TYPES, BILL_ICON, CAN_SWITCH, COMPARE_LINKS, contractNudge, priceC
 import { makeInboxKeys, newInboxId, unseal, inboxAddress } from './inbox.js';
 import { capFor, nextCap, tariffCost, compareTariffs, yearlyFromReadings, TYPICAL, REGIONS } from './energy.js';
 import { groupByAisle, aisleLabel } from './aisles.js';
+import { BIN_COLOURS, nextBinDate, binDays, CARE_PRESETS, careNext, foodPlan, nextBirthdayDate, giftTotals, weekDates, splitIngredients, shoppingFromMeals, mealLibrary, budgetStatus, wifiQrText, returnByDate, warrantyFrom, buildNudges } from './extras.js';
 import { FREQS, CATEGORIES, KINDS, MONTHS_SHORT, skipMonths, savingsTips, nextDueDate, billStats, planAmount, yearlyCost, monthlyCost, forecastMonths, dueSoon, combinedOutgoings, stepDate } from './recurring.js';
 import { uploadSharedFile, downloadSharedFile, deleteSharedFile, savePrivateFile, loadPrivateFile, deletePrivateFile, exportPrivateFiles, importPrivateFiles, checkFileSize } from './files.js';
 
@@ -251,10 +252,10 @@ window.addEventListener('popstate', () => {
 const SEC_ICON = { deliveries: '📦', documents: '📄', utilities: '⚡', subscriptions: '🔁', tax: '💷', home: '🏠', health: '❤️', loyalty: '💳', sharing: '📅', shopping: '🛒' };
 let pendingLifeSection = null;
 const LIFE_GROUPS = [
-  ['Today', ['calendar', 'shopping', 'tasks', 'deliveries', 'trains']],
+  ['Today', ['calendar', 'shopping', 'meals', 'tasks', 'deliveries', 'trains']],
   ['In an emergency', ['emergency']],
-  ['Home', ['utilities', 'insurance', 'home']],
-  ['Family', ['family', 'health', 'travel']],
+  ['Home', ['bins', 'utilities', 'insurance', 'home', 'wifi']],
+  ['Family', ['family', 'pets', 'birthdays', 'health', 'travel']],
   ['Money', ['recurring', 'tax', 'subscriptions', 'bills']],
   ['Wallet', ['documents', 'loyalty']],
 ];
@@ -327,6 +328,11 @@ function sectionSummary(name) {
       case 'travel': { const t = upcomingTrip(); return t ? `${t.title} ${tripStatus(t, today)}` : 'No trips planned'; }
       case 'tax': { const m = moneyOverview(store.load(SUBS_KEY, []), utilities(), policies()); return m.monthly ? `${money(m.monthly)} a month out` : 'Outgoings & tax dates'; }
       case 'recurring': { const b = sharedItems('rbill'); if (!b.length) return 'Track & forecast your bills'; const c = combinedOutgoings(b, { subs: store.load(SUBS_KEY, []), utils: utilities(), policies: policies() }, today); return `${plural(b.length, 'bill')} · ~${money(c.monthly)}/mo`; }
+      case 'meals': { const w = weekDates(today); const n = sharedItems('meal').filter((m) => w.includes(m.date)).length; return n ? `${n} of 7 dinners planned` : 'Plan the week'; }
+      case 'bins': { const d = binDays(sharedItems('bin'), today, 1)[0]; return d ? `${d.date === today ? 'Today' : dayLabel(d.date)}: ${d.bins.map((b) => b.name).join(', ')}` : 'Add your bins'; }
+      case 'pets': { const p = sharedItems('pet'); return p.length ? p.map((x) => x.name).join(', ') : 'Vet, flea & food reminders'; }
+      case 'birthdays': { const n = birthdayPeople(today)[0]; return n ? `${n.name} ${n.nb.days === 0 ? 'today 🎂' : 'in ' + plural(n.nb.days, 'day')}` : 'Birthdays & gift ideas'; }
+      case 'wifi': return wifiItem() ? 'Tap to show the QR code' : 'Set up a QR code for visitors';
       case 'subscriptions': { const x = store.load(SUBS_KEY, []); return x.length ? plural(x.length, 'subscription') : 'Netflix, Spotify…'; }
       case 'bills': { const b = sharedItems('bill'); if (!b.length) return 'Who paid for what'; const bal = householdBalance(b, myName()); return bal.net === 0 ? 'All square' : bal.net > 0 ? `${partnerName()} owes you ${money(Math.abs(bal.net))}` : `You owe ${partnerName()} ${money(Math.abs(bal.net))}`; }
       case 'documents': { const d = store.load(DOCS_KEY, []).length; return d ? plural(d, 'document') : 'Certificates & papers'; }
@@ -2157,6 +2163,439 @@ function utilityBrief(u) {
 
 
 // Subscriptions
+// ===== household extras: meals, bins, pets, birthdays, guest Wi-Fi, budgets, nudges =====
+const GO_SECTIONS = new Set(['trains', 'bins', 'pets', 'birthdays', 'meals', 'home', 'recurring', 'wifi', 'shopping', 'calendar']);
+const xShort = (iso) => fmtDate(iso).replace(/ \d{4}$/, '');
+const xWhen = (iso, today) => { const d = daysBetween(today, iso); return d === 0 ? 'today' : d === 1 ? 'tomorrow' : d < 0 ? `${-d} day${d === -1 ? '' : 's'} ago` : `in ${d} days`; };
+const xField = (label, input) => el('label', { class: 'field' }, label, input);
+const xInput = (type, value, placeholder, extra = {}) => { const i = el('input', { type, placeholder: placeholder || '', ...extra }); i.value = value ?? ''; return i; };
+function xButtons(onSave, saveText = 'Save') {
+  const cancel = el('button', { text: 'Cancel' });
+  cancel.addEventListener('click', closeSheet);
+  const save = el('button', { class: 'primary', text: saveText });
+  save.addEventListener('click', onSave);
+  return el('div', { class: 'row' }, cancel, save);
+}
+function xChanged(msg) { scheduleSync(); renderExtras(); renderDashboard(); syncNudgesSoon(); if (msg) toast(msg); haptic(); }
+
+function renderExtras() {
+  try { renderMeals(); } catch (e) { console.warn(e); }
+  try { renderBins(); } catch (e) { console.warn(e); }
+  try { renderPets(); } catch (e) { console.warn(e); }
+  try { renderBirthdays(); } catch (e) { console.warn(e); }
+  try { renderWifi(); } catch (e) { console.warn(e); }
+}
+
+// ---------- Home reminders from the extras ----------
+function extraHomeReminders(today) {
+  const out = [];
+  const item = (label, sub, date, go, level) => { const days = daysBetween(today, date); out.push({ label, sub, days: Math.max(0, days), level: level || (days <= 1 ? 'urgent' : 'soon'), text: xWhen(date, today), go }); };
+  const next = binDays(sharedItems('bin'), today, 2).find((d) => daysBetween(today, d.date) <= 1);
+  if (next) item(`${next.date === today ? 'Bins today' : 'Bins out tonight'}: ${next.bins.map((b) => b.name).join(', ')}`, 'Bin day', next.date, () => goLife('bins'), 'urgent');
+  for (const p of sharedItems('pet')) {
+    for (const c of p.care || []) { const n = careNext(c); if (n && daysBetween(today, n) <= 7) item(`${c.task} — ${p.name}`, 'Pets', n, () => goLife('pets')); }
+    const f = foodPlan(p.food, today);
+    if (f && daysBetween(today, f.reorder) <= 3) item(`Reorder ${p.name}'s food`, `Pets · runs out ${xShort(f.runsOut)}`, f.reorder < today ? today : f.reorder, () => goLife('pets'));
+  }
+  for (const b of birthdayPeople(today)) if (b.nb.days <= 14 && !b.fromFamily) item(`🎂 ${b.name}${b.nb.turning ? ` (${b.nb.turning})` : ''}`, `Birthday${b.ideas ? ` · ${b.bought ? 'present sorted ✓' : b.ideas + ' gift idea' + (b.ideas === 1 ? '' : 's')}` : ''}`, b.nb.date, () => goLife('birthdays'), b.nb.days <= 3 ? 'urgent' : 'soon');
+  for (const it of store.load(INV_KEY, [])) if (it.returnBy && daysBetween(today, it.returnBy) >= 0 && daysBetween(today, it.returnBy) <= 7) item(`Return by — ${it.name}`, it.shop || 'Receipts', it.returnBy, () => goLife('home'));
+  return out;
+}
+
+// ---------- nudges: tell the server when to notify this phone (times + kinds only) ----------
+let nudgeTimer = null;
+function syncNudgesSoon() { clearTimeout(nudgeTimer); nudgeTimer = setTimeout(() => syncNudges().catch(() => {}), 2500); }
+async function syncNudges(force = false) {
+  const s = settings();
+  if (!paired() || !s.pushOn) return;
+  const today = todayISO();
+  const meals = sharedItems('meal');
+  const list = buildNudges({
+    bins: sharedItems('bin'), pets: sharedItems('pet'),
+    people: birthdayPeople(today).map((b) => ({ date: b.date })),
+    receipts: store.load(INV_KEY, []).filter((x) => x.returnBy),
+    meals: s.mealRemind ? { remind: true, planned: new Set(meals.map((m) => m.date)) } : null,
+  }, today);
+  const sig = JSON.stringify(list);
+  if (!force && sig === s.nudgeSig) return;
+  const h = await householdId(s.householdCode);
+  const res = await fetch(`${s.syncUrl.replace(/\/+$/, '')}/nudges?h=${h}`, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Evergreen-Token': await writeToken(s.householdCode) }, body: JSON.stringify({ device: deviceId(), nudges: list }) });
+  if (res.ok) saveSettings({ nudgeSig: sig });
+}
+
+// ---------- meal planner ----------
+let mealWeekOffset = 0;
+function renderMeals() {
+  const box = $('meals-week');
+  if (!box) return;
+  const today = todayISO();
+  const week = weekDates(today, mealWeekOffset);
+  const meals = sharedItems('meal');
+  const byDate = new Map(meals.filter((m) => week.includes(m.date)).map((m) => [m.date, m]));
+  const prev = el('button', { class: 'week-nav', text: '‹', 'aria-label': 'Previous week' });
+  const next = el('button', { class: 'week-nav', text: '›', 'aria-label': 'Next week' });
+  prev.addEventListener('click', () => { mealWeekOffset--; renderMeals(); });
+  next.addEventListener('click', () => { mealWeekOffset++; renderMeals(); });
+  const title = mealWeekOffset === 0 ? 'This week' : mealWeekOffset === 1 ? 'Next week' : mealWeekOffset === -1 ? 'Last week' : `Week of ${xShort(week[0])}`;
+  box.replaceChildren(el('div', { class: 'line' }, prev, el('h2', { text: title, style: 'margin:0' }), next));
+  const ul = el('ul', { class: 'list meal-list' });
+  for (const d of week) {
+    const m = byDate.get(d);
+    const dayName = new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' });
+    const li = el('li', { class: 'tappable' + (d === today ? ' meal-today' : '') },
+      el('div', { class: 'line' }, el('span', { class: 'meal-day', text: dayName }),
+        el('div', { style: 'flex:1;min-width:0' }, el('div', { class: m ? 'name' : 'muted', text: m ? m.title : '+ Add dinner' }), m && m.ingredients?.length ? el('div', { class: 'sub', text: m.ingredients.join(', ') }) : null)));
+    li.addEventListener('click', () => openMealEditor(d, m));
+    ul.append(li);
+  }
+  box.append(ul);
+  const planned = week.map((d) => byDate.get(d)).filter(Boolean);
+  const send = el('button', { class: 'primary', type: 'button', text: `🛒 Add ${title.toLowerCase()}'s ingredients to the shopping list` });
+  send.disabled = !planned.some((m) => m.ingredients?.length);
+  send.addEventListener('click', () => openMealShopping(planned));
+  const remind = el('label', { class: 'check' }, el('input', { type: 'checkbox' }), ' Remind me on Sunday at 5pm if next week isn\'t planned');
+  remind.firstChild.checked = !!settings().mealRemind;
+  remind.firstChild.addEventListener('change', async (e) => {
+    if (e.target.checked && !settings().pushOn) { await turnOnPush().catch(() => {}); if (!settings().pushOn) { e.target.checked = false; return toast('Turn on notifications in Settings first.'); } }
+    saveSettings({ mealRemind: e.target.checked }); syncNudgesSoon();
+  });
+  box.append(send, remind);
+}
+function openMealEditor(date, m) {
+  const lib = mealLibrary(sharedItems('meal'));
+  const listId = 'meal-lib';
+  const title = xInput('text', m?.title, 'e.g. Spaghetti bolognese', { list: listId, autocomplete: 'off' });
+  const dl = el('datalist', { id: listId }, ...lib.map((x) => el('option', { value: x.title })));
+  const ing = el('textarea', { rows: '4', placeholder: 'Ingredients — one per line or separated by commas' });
+  ing.value = (m?.ingredients || []).join('\n');
+  title.addEventListener('change', () => { const hit = lib.find((x) => x.title.toLowerCase() === title.value.trim().toLowerCase()); if (hit && !ing.value.trim()) ing.value = hit.ingredients.join('\n'); });
+  const favs = lib.slice(0, 8);
+  const quick = favs.length ? el('div', { class: 'chips' }, ...favs.map((f) => { const c = el('button', { type: 'button', class: 'chip', text: f.title }); c.addEventListener('click', () => { title.value = f.title; ing.value = f.ingredients.join('\n'); }); return c; })) : null;
+  const nodes = [el('h2', { text: new Date(date + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) }),
+    quick ? el('div', { class: 'field-label', text: 'Your regulars' }) : null, quick,
+    xField('Dinner', title), dl, xField('Ingredients', ing),
+    xButtons(() => {
+      const data = { date, title: title.value.trim(), ingredients: splitIngredients(ing.value) };
+      if (!data.title) return toast('What\'s for dinner?');
+      if (m) sharedUpdate(m.id, data); else sharedAdd('meal', { ...data, by: myName() });
+      closeSheet(); xChanged('Saved ✓');
+    })];
+  if (m) { const del = el('button', { class: 'link danger', text: 'Clear this day' }); del.addEventListener('click', () => { sharedRemove(m.id); closeSheet(); xChanged('Cleared'); }); nodes.push(del); }
+  openSheet(...nodes);
+}
+function openMealShopping(meals) {
+  const need = shoppingFromMeals(meals);
+  const onList = new Set(sharedItems('shop').filter((i) => !i.done).map((i) => (i.text || '').trim().toLowerCase()));
+  const rows = need.map((n) => {
+    const already = onList.has(n.text.toLowerCase());
+    const cb = el('input', { type: 'checkbox' }); cb.checked = !already;
+    return { n, cb, row: el('label', { class: 'check meal-ing' }, cb, ` ${n.text}`, el('span', { class: 'muted small', text: already ? '  (already on the list)' : `  · ${n.for.join(', ')}` })) };
+  });
+  openSheet(el('h2', { text: 'Add to the shopping list' }), el('p', { class: 'muted small', text: 'Untick anything you already have in the cupboard.' }), ...rows.map((r) => r.row),
+    xButtons(() => {
+      let n = 0;
+      for (const r of rows) if (r.cb.checked && !onList.has(r.n.text.toLowerCase())) { sharedAdd('shop', { text: r.n.text, done: false }); n++; }
+      closeSheet(); scheduleSync(); renderShared(); renderDashboard();
+      toast(n ? `Added ${n} item${n === 1 ? '' : 's'} to the shopping list ✓` : 'Nothing new to add', n ? { actionLabel: 'View', onAction: () => goLife('shopping') } : {});
+    }, 'Add to list'));
+}
+
+// ---------- bins ----------
+function renderBins() {
+  const list = $('bin-list'), nextBox = $('bins-next');
+  if (!list || !nextBox) return;
+  const today = todayISO();
+  const bins = sharedItems('bin');
+  const dot = (b) => el('span', { class: 'bin-dot', style: `background:${BIN_COLOURS[b.colour] || '#888'}`, 'aria-hidden': 'true' });
+  const days = binDays(bins, today, 4);
+  nextBox.replaceChildren(el('h2', { text: 'Coming up' }));
+  if (!days.length) nextBox.append(el('p', { class: 'muted small', text: 'Add your bins below — check your council\'s website for your collection days.' }));
+  for (const d of days) nextBox.append(el('div', { class: 'line bin-day' + (daysBetween(today, d.date) <= 1 ? ' soon-row' : '') },
+    el('strong', { text: d.date === today ? 'Today' : dayLabel(d.date) }), el('span', { class: 'bin-names' }, ...d.bins.map((b) => el('span', { class: 'bin-chip' }, dot(b), ` ${b.name}`)))));
+  list.replaceChildren(...bins.map((b) => {
+    const li = el('li', { class: 'tappable' }, el('div', { class: 'line' }, el('span', {}, dot(b), ` ${b.name}`), el('span', { class: 'muted small', text: `${b.every == 1 ? 'Every week' : `Every ${b.every} weeks`} · next ${xShort(nextBinDate(b, today))}` })));
+    li.addEventListener('click', () => openBinEditor(b));
+    return li;
+  }));
+}
+function openBinEditor(b) {
+  const name = xInput('text', b?.name, 'e.g. Rubbish, Recycling, Garden');
+  const colour = el('select', {}, ...Object.keys(BIN_COLOURS).map((c) => new Option(c[0].toUpperCase() + c.slice(1), c, false, (b?.colour || 'black') === c)));
+  const every = el('select', {}, ...[1, 2, 3, 4].map((n) => new Option(n === 1 ? 'Every week' : `Every ${n} weeks`, String(n), false, String(b?.every || 2) === String(n))));
+  const from = xInput('date', b?.from || '');
+  const nodes = [el('h2', { text: b ? b.name : 'New bin' }), xField('Name', name), el('div', { class: 'grid2' }, xField('Colour', colour), xField('How often', every)),
+    xField('A collection date (past or next)', from),
+    xButtons(() => {
+      const data = { name: name.value.trim(), colour: colour.value, every: Number(every.value), from: from.value };
+      if (!data.name || !data.from) return toast('Add a name and a collection date.');
+      if (b) sharedUpdate(b.id, data); else sharedAdd('bin', data);
+      closeSheet(); xChanged('Saved ✓');
+    })];
+  if (b) { const del = el('button', { class: 'link danger', text: 'Delete this bin' }); del.addEventListener('click', () => { sharedRemove(b.id); closeSheet(); xChanged('Deleted'); }); nodes.push(del); }
+  openSheet(...nodes);
+}
+
+// ---------- pets ----------
+function renderPets() {
+  const out = $('pet-list');
+  if (!out) return;
+  const today = todayISO();
+  out.replaceChildren();
+  for (const p of sharedItems('pet')) {
+    const card = el('div', { class: 'card' });
+    const head = el('div', { class: 'line' }, el('div', { style: 'flex:1;min-width:0' }, el('h2', { text: `${p.species === 'Cat' ? '🐈' : p.species === 'Dog' ? '🐕' : '🐾'} ${p.name}`, style: 'margin:0' }), el('div', { class: 'sub', text: [p.breed, p.dob ? ageText(p.dob, today) : ''].filter(Boolean).join(' · ') })));
+    const edit = el('button', { class: 'link', text: 'Edit' }); edit.addEventListener('click', () => openPetEditor(p)); head.append(edit);
+    card.append(head);
+    const info = [p.vet ? ['Vet', p.vet + (p.vetPhone ? ' · ' : '')] : null, p.insurer ? ['Insurance', p.insurer] : null, p.chip ? ['Microchip', p.chip] : null].filter(Boolean);
+    if (info.length || p.vetPhone) card.append(el('div', { class: 'small pet-info' }, ...info.map(([k, v]) => el('div', {}, el('span', { class: 'muted', text: k + ': ' }), v, k === 'Vet' && p.vetPhone ? el('a', { href: 'tel:' + p.vetPhone.replace(/\s+/g, ''), text: p.vetPhone }) : null))));
+    // care
+    card.append(el('h3', { class: 'home-h', text: 'Care' }));
+    const care = el('ul', { class: 'list compact' });
+    for (const c of [...(p.care || [])].sort((a, b) => (careNext(a) || '9') < (careNext(b) || '9') ? -1 : 1)) {
+      const n = careNext(c);
+      const days = n ? daysBetween(today, n) : null;
+      const done = el('button', { class: 'rb-paid', type: 'button', text: '✓ Done' });
+      done.addEventListener('click', () => { sharedUpdate(p.id, { care: (p.care || []).map((x) => (x.id === c.id ? { ...x, last: today } : x)) }); xChanged(`${c.task} done ✓ — next ${xShort(isoPlus(today, c.everyDays))}`); });
+      const li = el('li', {}, el('div', { class: 'line' }, el('div', {}, el('div', { class: 'name', text: c.task }), el('div', { class: 'sub', text: n ? `${days < 0 ? 'overdue — was due' : 'due'} ${xShort(n)}` : 'Tap ✓ Done the next time you do it' })),
+        el('div', { class: 'rb-right' }, days != null && days <= 7 ? el('span', { class: 'tag ' + (days < 0 ? 'urgent' : 'soon'), text: days < 0 ? 'overdue' : xWhen(n, today) }) : null, done)));
+      li.addEventListener('dblclick', () => openCareEditor(p, c));
+      li.querySelector('.name').addEventListener('click', () => openCareEditor(p, c));
+      care.append(li);
+    }
+    const addCare = el('button', { class: 'link', text: '+ Add a care reminder' }); addCare.addEventListener('click', () => openCareEditor(p, null));
+    card.append(care, addCare);
+    // food
+    card.append(el('h3', { class: 'home-h', text: 'Food' }));
+    const f = foodPlan(p.food, today);
+    card.append(el('p', { class: 'small', text: f ? `${p.food.brand ? p.food.brand + ' — ' : ''}a ${p.food.bagKg} kg bag lasts about ${f.days} days. ${f.left < 0 ? 'Should have run out by now.' : `Runs out around ${xShort(f.runsOut)} (${xWhen(f.runsOut, today)}).`} Reorder by ${xShort(f.reorder)}.` : 'Add the bag size and how much they eat a day to get a reorder reminder.' }));
+    const foodBtns = el('div', { class: 'row' });
+    const newBag = el('button', { type: 'button', text: '🦴 New bag opened today' }); newBag.addEventListener('click', () => { if (!p.food?.bagKg) return openFoodEditor(p); sharedUpdate(p.id, { food: { ...p.food, opened: today } }); xChanged('Noted — new bag today ✓'); });
+    const foodEdit = el('button', { type: 'button', text: 'Food details' }); foodEdit.addEventListener('click', () => openFoodEditor(p));
+    foodBtns.append(newBag, foodEdit);
+    card.append(foodBtns);
+    // vet visits
+    const visits = [...(p.visits || [])].sort((a, b) => (a.date < b.date ? 1 : -1));
+    const vDet = el('details', { class: 'inner' }, el('summary', { text: `Vet visits${visits.length ? ` (${visits.length})` : ''}` }));
+    vDet.append(el('ul', { class: 'list compact' }, ...visits.slice(0, 20).map((v) => el('li', {}, el('div', { class: 'line' }, el('div', {}, el('div', { text: v.reason || 'Visit' }), el('div', { class: 'sub', text: fmtDate(v.date) })), v.cost ? el('strong', { text: money(v.cost) }) : null)))));
+    const addVisit = el('button', { class: 'link', text: '+ Log a visit' }); addVisit.addEventListener('click', () => openVisitEditor(p));
+    vDet.append(addVisit);
+    const spent = visits.filter((v) => v.date > isoPlus(today, -365)).reduce((a, v) => a + (Number(v.cost) || 0), 0);
+    if (spent) vDet.append(el('p', { class: 'muted small', text: `${money(spent)} at the vet in the last year.` }));
+    card.append(vDet, lazyFiles({ shared: true, hint: 'Vaccination card, insurance documents, pedigree.', get: () => sharedItems('pet').find((x) => x.id === p.id)?.files || [], save: (list) => { sharedUpdate(p.id, { files: list }); scheduleSync(); } }));
+    out.append(card);
+  }
+}
+function openPetEditor(p) {
+  const name = xInput('text', p?.name, 'e.g. Bella');
+  const species = el('select', {}, ...['Dog', 'Cat', 'Other'].map((x) => new Option(x, x, false, (p?.species || 'Dog') === x)));
+  const breed = xInput('text', p?.breed, 'e.g. Labrador');
+  const dob = xInput('date', p?.dob || '');
+  const vet = xInput('text', p?.vet, 'Practice name');
+  const vetPhone = xInput('tel', p?.vetPhone, '01442 …');
+  const insurer = xInput('text', p?.insurer, 'e.g. Petplan');
+  const chip = xInput('text', p?.chip, 'Microchip number');
+  const nodes = [el('h2', { text: p ? p.name : 'New pet' }), el('div', { class: 'grid2' }, xField('Name', name), xField('Type', species)), el('div', { class: 'grid2' }, xField('Breed', breed), xField('Born', dob)),
+    el('div', { class: 'grid2' }, xField('Vet', vet), xField('Vet phone', vetPhone)), el('div', { class: 'grid2' }, xField('Pet insurer', insurer), xField('Microchip', chip)),
+    xButtons(() => {
+      const data = { name: name.value.trim(), species: species.value, breed: breed.value.trim(), dob: dob.value, vet: vet.value.trim(), vetPhone: vetPhone.value.trim(), insurer: insurer.value.trim(), chip: chip.value.trim() };
+      if (!data.name) return toast('What\'s their name?');
+      if (p) sharedUpdate(p.id, data);
+      else sharedAdd('pet', { ...data, care: (data.species === 'Other' ? [] : CARE_PRESETS.slice(0, 3)).map((c, i) => ({ id: 'c' + Date.now() + i, ...c, last: '' })), visits: [], food: {} });
+      closeSheet(); xChanged(p ? 'Saved ✓' : 'Added ✓ — tap ✓ Done on each care item next time you do it');
+    })];
+  if (p) { const del = el('button', { class: 'link danger', text: 'Delete' }); del.addEventListener('click', () => { if (!confirm(`Delete ${p.name} and all their details?`)) return; sharedRemove(p.id); closeSheet(); xChanged('Deleted'); }); nodes.push(del); }
+  openSheet(...nodes);
+}
+function openCareEditor(p, c) {
+  const task = xInput('text', c?.task, 'e.g. Flea treatment', { list: 'care-presets' });
+  const dl = el('datalist', { id: 'care-presets' }, ...CARE_PRESETS.map((x) => el('option', { value: x.task })));
+  const every = xInput('number', c?.everyDays || 30, '', { inputmode: 'numeric', min: '1' });
+  task.addEventListener('change', () => { const hit = CARE_PRESETS.find((x) => x.task === task.value); if (hit && !c) every.value = hit.everyDays; });
+  const last = xInput('date', c?.last || '');
+  const nodes = [el('h2', { text: c ? c.task : `New reminder for ${p.name}` }), xField('What', task), dl, el('div', { class: 'grid2' }, xField('Every (days)', every), xField('Last done', last)),
+    xButtons(() => {
+      const data = { task: task.value.trim(), everyDays: Number(every.value) || 30, last: last.value };
+      if (!data.task) return toast('What needs doing?');
+      const care = c ? (p.care || []).map((x) => (x.id === c.id ? { ...x, ...data } : x)) : [...(p.care || []), { id: 'c' + Date.now(), ...data }];
+      sharedUpdate(p.id, { care }); closeSheet(); xChanged('Saved ✓');
+    })];
+  if (c) { const del = el('button', { class: 'link danger', text: 'Remove this reminder' }); del.addEventListener('click', () => { sharedUpdate(p.id, { care: (p.care || []).filter((x) => x.id !== c.id) }); closeSheet(); xChanged('Removed'); }); nodes.push(del); }
+  openSheet(...nodes);
+}
+function openFoodEditor(p) {
+  const f = p.food || {};
+  const brand = xInput('text', f.brand, 'e.g. Arden Grange Sensitive');
+  const bag = xInput('number', f.bagKg || '', 'e.g. 12', { inputmode: 'decimal', step: '0.1' });
+  const grams = xInput('number', f.gramsPerDay || '', 'e.g. 350', { inputmode: 'numeric' });
+  const opened = xInput('date', f.opened || todayISO());
+  const warn = el('select', {}, ...[3, 5, 7, 10, 14].map((n) => new Option(`${n} days before`, String(n), false, String(f.warnDays || 7) === String(n))));
+  openSheet(el('h2', { text: `${p.name}'s food` }), xField('Food', brand), el('div', { class: 'grid2' }, xField('Bag size (kg)', bag), xField('Grams a day', grams)), el('div', { class: 'grid2' }, xField('Current bag opened', opened), xField('Remind me', warn)),
+    el('p', { class: 'muted small', text: 'The daily amount is on the back of the bag (it depends on their weight).' }),
+    xButtons(() => { sharedUpdate(p.id, { food: { brand: brand.value.trim(), bagKg: Number(bag.value) || 0, gramsPerDay: Number(grams.value) || 0, opened: opened.value, warnDays: Number(warn.value) } }); closeSheet(); xChanged('Saved ✓'); }));
+}
+function openVisitEditor(p) {
+  const date = xInput('date', todayISO());
+  const reason = xInput('text', '', 'e.g. Booster, ear infection');
+  const cost = xInput('number', '', '£', { inputmode: 'decimal', step: '0.01' });
+  openSheet(el('h2', { text: `Vet visit — ${p.name}` }), el('div', { class: 'grid2' }, xField('Date', date), xField('Cost (£)', cost)), xField('What for', reason),
+    xButtons(() => { sharedUpdate(p.id, { visits: [...(p.visits || []), { id: 'v' + Date.now(), date: date.value, reason: reason.value.trim(), cost: Number(cost.value) || 0 }] }); closeSheet(); xChanged('Visit logged ✓'); }));
+}
+
+// ---------- birthdays & gifts ----------
+function birthdayPeople(today) {
+  const people = sharedItems('bday').map((b) => ({ ...b, fromFamily: false }));
+  const linked = new Set(people.map((b) => b.familyId).filter(Boolean));
+  for (const c of children()) if (c.dob && !linked.has(c.id)) people.push({ id: 'fam-' + c.id, familyId: c.id, name: c.name, date: c.dob, relation: 'Family', ideas: [], fromFamily: true });
+  return people.map((b) => { const nb = nextBirthdayDate(b.date, today); const g = giftTotals(b); return nb ? { ...b, nb, ideas: g.ideas, bought: g.bought, spent: g.spent } : null; })
+    .filter(Boolean).sort((a, b) => a.nb.days - b.nb.days);
+}
+function renderBirthdays() {
+  const out = $('bday-list');
+  if (!out) return;
+  const today = todayISO();
+  const people = birthdayPeople(today);
+  out.replaceChildren();
+  if (!people.length) { out.append(el('p', { class: 'muted small', text: 'No birthdays yet.' })); return; }
+  const ul = el('ul', { class: 'list' });
+  for (const b of people) {
+    const when = b.nb.days === 0 ? 'Today! 🎂' : b.nb.days === 1 ? 'Tomorrow' : `${new Date(b.nb.date + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })} · in ${b.nb.days} days`;
+    const gifts = b.ideas ? (b.bought ? `🎁 ${b.bought} bought${b.spent ? ' · ' + money(b.spent) : ''}` : `💡 ${b.ideas} idea${b.ideas === 1 ? '' : 's'}`) : '';
+    const li = el('li', { class: 'tappable' }, el('div', { class: 'line' },
+      el('div', {}, el('div', { class: 'name', text: `${b.name}${b.nb.turning ? ` · turning ${b.nb.turning}` : ''}` }), el('div', { class: 'sub', text: [when, b.relation].filter(Boolean).join(' · ') })),
+      el('div', { class: 'rb-right' }, b.nb.days <= 14 ? el('span', { class: 'tag ' + (b.nb.days <= 3 ? 'urgent' : 'soon'), text: b.nb.days === 0 ? 'today' : `${b.nb.days}d` }) : null, gifts ? el('span', { class: 'small', text: gifts }) : null)));
+    li.addEventListener('click', () => openBirthday(b));
+    ul.append(li);
+  }
+  out.append(ul);
+}
+function openBirthday(b) {
+  // A family member gets their own gift list the first time it's opened.
+  if (b?.fromFamily) { const id = sharedAdd('bday', { name: b.name, date: b.date, relation: 'Family', familyId: b.familyId, ideas: [] }); b = sharedItems('bday').find((x) => x.id === id); scheduleSync(); }
+  const cur = () => (b ? sharedItems('bday').find((x) => x.id === b.id) : null);
+  const name = xInput('text', b?.name, 'e.g. Mum');
+  const noYear = el('input', { type: 'checkbox' }); noYear.checked = !!(b?.date || '').startsWith('--');
+  const date = xInput('date', b?.date && !b.date.startsWith('--') ? b.date : b?.date ? '2000' + b.date.slice(1) : '');
+  const relation = xInput('text', b?.relation, 'e.g. Friend, Aunt, Godson');
+  const ideasBox = el('div');
+  const drawIdeas = () => {
+    const p = cur();
+    ideasBox.replaceChildren();
+    if (!p) return;
+    const ul = el('ul', { class: 'list compact' });
+    for (const i of p.ideas || []) {
+      const cb = el('input', { type: 'checkbox', 'aria-label': 'Bought' }); cb.checked = !!i.bought;
+      cb.addEventListener('change', () => { sharedUpdate(p.id, { ideas: p.ideas.map((x) => (x.id === i.id ? { ...x, bought: cb.checked } : x)) }); scheduleSync(); renderBirthdays(); drawIdeas(); });
+      const del = el('button', { class: 'del', text: '✕', 'aria-label': 'Remove idea' });
+      del.addEventListener('click', () => { sharedUpdate(p.id, { ideas: p.ideas.filter((x) => x.id !== i.id) }); scheduleSync(); renderBirthdays(); drawIdeas(); });
+      const text = i.link && /^https:\/\//.test(i.link) ? el('a', { href: i.link, target: '_blank', rel: 'noopener', text: i.text }) : el('span', { text: i.text });
+      ul.append(el('li', {}, el('div', { class: 'line' }, el('label', { class: 'check' + (i.bought ? ' done' : '') }, cb, ' ', text), el('span', {}, i.price ? el('span', { class: 'muted', text: money(i.price) + ' ' }) : null, del))));
+    }
+    const t = xInput('text', '', 'e.g. Garden centre voucher'), pr = xInput('number', '', 'optional', { inputmode: 'decimal', step: '0.01' }), ln = xInput('url', '', 'https://… (optional)');
+    const add = el('button', { class: 'primary', type: 'button', text: '+ Add idea' });
+    add.addEventListener('click', () => { if (!t.value.trim()) return; const q = cur(); sharedUpdate(q.id, { ideas: [...(q.ideas || []), { id: 'g' + Date.now(), text: t.value.trim(), price: Number(pr.value) || 0, link: ln.value.trim(), bought: false }] }); scheduleSync(); renderBirthdays(); drawIdeas(); });
+    ideasBox.append(el('h3', { class: 'home-h', text: 'Gift ideas' }), ul, xField('New idea', t), el('div', { class: 'grid2' }, xField('Price (£)', pr), xField('Link', ln)), add);
+  };
+  const nodes = [el('h2', { text: b ? b.name : 'New birthday' }), xField('Name', name), xField('Birthday', date), el('label', { class: 'check' }, noYear, ' I don\'t know the year'), xField('Who they are', relation),
+    xButtons(() => {
+      if (!name.value.trim() || !date.value) return toast('Add a name and the date.');
+      const data = { name: name.value.trim(), date: noYear.checked ? '--' + date.value.slice(5) : date.value, relation: relation.value.trim() };
+      if (b) { sharedUpdate(b.id, data); closeSheet(); xChanged('Saved ✓'); }
+      else { const id = sharedAdd('bday', { ...data, ideas: [] }); b = sharedItems('bday').find((x) => x.id === id); xChanged('Added ✓ — now add some gift ideas'); drawIdeas(); }
+    }), ideasBox];
+  if (b) { const del = el('button', { class: 'link danger', text: 'Delete' }); del.addEventListener('click', () => { if (!confirm(`Delete ${b.name}'s birthday and gift ideas?`)) return; sharedRemove(b.id); closeSheet(); xChanged('Deleted'); }); nodes.push(del); }
+  openSheet(...nodes);
+  drawIdeas();
+}
+
+// ---------- guest Wi-Fi ----------
+const wifiItem = () => sharedItems('wifi')[0] || null;
+async function wifiQrSvg(w) {
+  const { default: qrcode } = await import('./vendor/qrcode.js');
+  const q = qrcode(0, 'M');
+  q.addData(wifiQrText(w));
+  q.make();
+  return q.createSvgTag({ cellSize: 6, margin: 3, scalable: true });
+}
+function renderWifi() {
+  const box = $('wifi-card');
+  if (!box) return;
+  const w = wifiItem();
+  box.replaceChildren(el('h2', { text: 'Guest Wi-Fi' }));
+  if (!w) {
+    box.append(el('p', { class: 'muted small', text: 'Visitors point their phone camera at a QR code and join — no reading out passwords. Best with your router\'s guest network, if it has one, so visitors aren\'t on the same network as your devices.' }));
+    const add = el('button', { class: 'primary', type: 'button', text: 'Set up guest Wi-Fi' }); add.addEventListener('click', () => openWifiEditor(null));
+    box.append(add);
+    return;
+  }
+  const qr = el('div', { class: 'wifi-qr', role: 'img', 'aria-label': `QR code to join ${w.ssid}` });
+  wifiQrSvg(w).then((svg) => { qr.innerHTML = svg; }).catch(() => { qr.textContent = 'Couldn\'t draw the QR code.'; });
+  const pw = el('span', { class: 'wifi-pw', text: w.password ? '••••••••' : 'no password' });
+  const show = el('button', { class: 'link', text: 'Show password' });
+  show.addEventListener('click', () => { const on = pw.textContent.startsWith('•'); pw.textContent = on ? w.password : '••••••••'; show.textContent = on ? 'Hide' : 'Show password'; });
+  const big = el('button', { class: 'primary', type: 'button', text: 'Show full screen for a visitor' });
+  big.addEventListener('click', async () => {
+    const holder = el('div', { class: 'wifi-qr big' }); holder.innerHTML = await wifiQrSvg(w);
+    openSheet(el('h2', { text: `Join “${w.ssid}”`, style: 'text-align:center' }), el('p', { class: 'muted small', style: 'text-align:center', text: 'Open your camera and point it at the code, then tap “Join”.' }), holder, w.password ? el('p', { style: 'text-align:center', class: 'small', text: `Password: ${w.password}` }) : null);
+  });
+  const edit = el('button', { class: 'link', text: 'Edit' }); edit.addEventListener('click', () => openWifiEditor(w));
+  box.append(qr, el('div', { class: 'line' }, el('div', { style: 'flex:1;min-width:0' }, el('div', { class: 'name', text: w.ssid }), el('div', { class: 'sub' }, pw, ' ', show)), edit), big);
+}
+function openWifiEditor(w) {
+  const ssid = xInput('text', w?.ssid, 'Network name (exactly as it appears)');
+  const password = xInput('text', w?.password, 'Password', { autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const security = el('select', {}, new Option('WPA/WPA2/WPA3 (most routers)', 'WPA', false, (w?.security || 'WPA') === 'WPA'), new Option('WEP (old routers)', 'WEP', false, w?.security === 'WEP'), new Option('No password', 'nopass', false, w?.security === 'nopass'));
+  const hidden = el('input', { type: 'checkbox' }); hidden.checked = !!w?.hidden;
+  const nodes = [el('h2', { text: 'Guest Wi-Fi' }), xField('Network name', ssid), xField('Password', password), xField('Security', security), el('label', { class: 'check' }, hidden, ' Hidden network'),
+    el('p', { class: 'muted small', text: 'Stored encrypted and shared with your partner. Use the guest network rather than your main one if your router has it.' }),
+    xButtons(() => {
+      const data = { ssid: ssid.value.trim(), password: password.value, security: security.value, hidden: hidden.checked };
+      if (!data.ssid) return toast('Add the network name.');
+      if (w) sharedUpdate(w.id, data); else sharedAdd('wifi', data);
+      closeSheet(); xChanged('Saved ✓');
+    })];
+  if (w) { const del = el('button', { class: 'link danger', text: 'Remove' }); del.addEventListener('click', () => { sharedRemove(w.id); closeSheet(); xChanged('Removed'); }); nodes.push(del); }
+  openSheet(...nodes);
+}
+
+// ---------- budgets (inside Recurring bills) ----------
+const budgetItem = () => sharedItems('budget')[0] || null;
+function renderBudget(bills, thisMonth, today) {
+  const box = $('rb-budget');
+  if (!box) return;
+  const targets = budgetItem()?.targets || {};
+  const hasTargets = Object.values(targets).some((v) => v > 0);
+  box.replaceChildren(el('h2', { text: `Budget — ${new Date(today + 'T00:00:00').toLocaleDateString('en-GB', { month: 'long' })}` }));
+  const set = el('button', { type: 'button', text: hasTargets ? 'Change budgets' : 'Set monthly budgets' });
+  set.addEventListener('click', () => openBudgetEditor(bills));
+  if (!hasTargets) { box.append(el('p', { class: 'muted small', text: 'Set a monthly limit for each category (streaming, energy…) and see each month whether you\'re over.' }), set); return; }
+  const s = budgetStatus(targets, thisMonth, bills, today);
+  box.append(el('p', { class: 'small', text: s.overBy > 0 ? `This month looks ${money(Math.round(s.totalExpected))} against a budget of ${money(Math.round(s.totalTarget))} — over in ${s.rows.filter((r) => r.over).length} categor${s.rows.filter((r) => r.over).length === 1 ? 'y' : 'ies'}.` : `On track: ${money(Math.round(s.totalExpected))} of ${money(Math.round(s.totalTarget))}.` }));
+  for (const r of s.rows.filter((x) => x.target > 0 || x.expected > 0)) {
+    const pct = r.target > 0 ? Math.min(100, Math.round((r.expected / r.target) * 100)) : 100;
+    box.append(el('div', { class: 'budget-row' },
+      el('div', { class: 'line small' }, el('span', { text: r.category }), el('span', {}, el('strong', { text: money(Math.round(r.expected)) }), r.target ? ` of ${money(r.target)}` : ' · no budget', r.over ? el('span', { class: 'tag urgent', text: ` over by ${money(Math.round(r.diff))}` }) : null)),
+      el('div', { class: 'budget-track' }, el('div', { class: 'budget-fill' + (r.over ? ' over' : ''), style: `width:${pct}%` }))));
+  }
+  box.append(el('p', { class: 'muted small', text: 'This month = bills due this month, or what you actually paid where you\'ve logged it.' }), set);
+}
+function openBudgetEditor(bills) {
+  const cur = budgetItem();
+  const targets = cur?.targets || {};
+  const used = new Set(bills.map((b) => b.category || 'Other'));
+  const cats = CATEGORIES.filter((c) => used.has(c) || targets[c]);
+  const inputs = new Map(cats.map((c) => [c, xInput('number', targets[c] || '', '£ a month', { inputmode: 'decimal', step: '1' })]));
+  openSheet(el('h2', { text: 'Monthly budgets' }), el('p', { class: 'muted small', text: 'Leave a box empty for no limit. Lumpy yearly bills (insurance, car tax) make some months go over — that\'s expected; the year view shows the full picture.' }),
+    ...cats.map((c) => xField(c, inputs.get(c))),
+    xButtons(() => {
+      const t = {}; for (const [c, i] of inputs) if (Number(i.value) > 0) t[c] = Number(i.value);
+      if (cur) sharedUpdate(cur.id, { targets: t }); else sharedAdd('budget', { targets: t });
+      closeSheet(); scheduleSync(); renderRecurring(); toast('Budgets saved ✓');
+    }));
+}
+$('btn-bin-add')?.addEventListener('click', () => openBinEditor(null));
+$('btn-pet-add')?.addEventListener('click', () => openPetEditor(null));
+$('btn-bday-add')?.addEventListener('click', () => openBirthday(null));
+
 // ----- recurring bills (shared): what each costs, what it tends to be, the year ahead -----
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const isoAddDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -2210,6 +2649,7 @@ function renderRecurring() {
     const n = combined.rows.filter((r) => r.source !== 'recurring').length;
     if (n) sum.append(el('p', { class: 'muted small', text: `Includes ${n} item${n === 1 ? '' : 's'} from Subscriptions, Bills & suppliers and Insurance (spread evenly by month). Add one here as a recurring bill to track its real payments instead.` }));
   }
+  renderBudget(bills, months[0], today);
   // ---- the bills, by category
   list.replaceChildren();
   if (!bills.length) { list.append(el('p', { class: 'muted small', text: 'No recurring bills yet.' })); return; }
@@ -2474,10 +2914,12 @@ function renderInventory() {
   const list = $('inv-list');
   list.replaceChildren();
   for (const it of items) {
-    const sub = [it.room, it.value ? money(it.value) : null, it.serial ? 'S/N ' + it.serial : null, it.bought ? 'bought ' + fmtDate(it.bought) : null].filter(Boolean).join(' · ');
+    const sub = [it.room, it.shop, it.value ? money(it.value) : null, it.serial ? 'S/N ' + it.serial : null, it.bought ? 'bought ' + fmtDate(it.bought) : null].filter(Boolean).join(' · ');
     const wcd = it.warrantyUntil ? countdown(it.warrantyUntil, '') : null;
+    const rcd = it.returnBy ? countdown(it.returnBy, '') : null;
     const card = el('div', { class: 'card doc' }, el('div', { class: 'line' }, el('div', {}, el('div', { class: 'name', text: it.name }), el('div', { class: 'sub', text: sub })),
-      wcd ? el('span', { class: 'tag ' + (wcd.days < 0 ? 'dim' : wcd.days <= 60 ? 'soon' : 'ok'), text: wcd.days < 0 ? 'warranty ended' : `warranty to ${fmtDate(it.warrantyUntil)}` }) : null));
+      el('div', { class: 'tags-col' }, rcd && rcd.days >= 0 ? el('span', { class: 'tag ' + (rcd.days <= 7 ? 'urgent' : 'soon'), text: `return by ${fmtDate(it.returnBy).replace(/ \d{4}$/, '')}` }) : null,
+        wcd ? el('span', { class: 'tag ' + (wcd.days < 0 ? 'dim' : wcd.days <= 60 ? 'soon' : 'ok'), text: wcd.days < 0 ? 'warranty ended' : `warranty to ${fmtDate(it.warrantyUntil)}` }) : null)));
     attachPhoto(card, it, it.name);
     card.append(privateFiles(INV_KEY, it.id, 'Receipts, warranty cards and manuals.'));
     const del = el('button', { class: 'link del-wide', text: 'Delete' });
@@ -2486,20 +2928,22 @@ function renderInventory() {
     list.append(card);
   }
 }
+document.querySelectorAll('.inv-quick [data-wy]').forEach((b) => b.addEventListener('click', () => { if (!$('inv-bought').value) $('inv-bought').value = todayISO(); $('inv-warranty').value = warrantyFrom($('inv-bought').value, b.dataset.wy); }));
+$('btn-receipt').addEventListener('click', () => { const f = $('inv-form'); f.open = true; if (!$('inv-bought').value) $('inv-bought').value = todayISO(); if (!$('inv-return').value) $('inv-return').value = '30'; f.scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('inv-name').focus(), 300); toast('Name it, add the price, then use the photo button for the receipt.'); });
 $('btn-inv-add').addEventListener('click', async () => {
   const name = $('inv-name').value.trim();
   if (!name) return alert('Please name the item.');
   const btn = $('btn-inv-add'); btn.disabled = true;
   try {
-    const entry = { id: Date.now(), name, room: $('inv-room').value.trim(), value: parseFloat($('inv-value').value) || 0, serial: $('inv-serial').value.trim(), bought: $('inv-bought').value, warrantyUntil: $('inv-warranty').value };
+    const entry = { id: Date.now(), name, room: $('inv-room').value.trim(), value: parseFloat($('inv-value').value) || 0, serial: $('inv-serial').value.trim(), bought: $('inv-bought').value, warrantyUntil: $('inv-warranty').value, shop: $('inv-shop').value.trim(), returnBy: returnByDate($('inv-bought').value || todayISO(), $('inv-return').value) };
     const file = $('inv-photo').files[0];
     if (file && mediaKey) {
       entry.photoId = 'p' + Date.now() + Math.random().toString(36).slice(2, 6);
       await savePhoto(entry.photoId, await compressImage(file), mediaKey);
     }
     store.save(INV_KEY, [entry, ...store.load(INV_KEY, [])]);
-    for (const id of ['inv-name', 'inv-room', 'inv-value', 'inv-serial', 'inv-photo', 'inv-bought', 'inv-warranty']) $(id).value = '';
-    renderInventory();
+    for (const id of ['inv-name', 'inv-room', 'inv-value', 'inv-serial', 'inv-photo', 'inv-bought', 'inv-warranty', 'inv-shop', 'inv-return']) $(id).value = '';
+    renderInventory(); syncNudgesSoon();
   } finally { btn.disabled = false; }
 });
 
@@ -2676,6 +3120,7 @@ function collectExtraReminders() {
   const items = [];
   const add = (date, label, sub) => { const cd = date ? countdown(date, label) : null; if (cd) items.push({ label, sub, days: cd.days, level: cd.level, text: cd.text }); };
   const todayR = todayISO();
+  for (const x of extraHomeReminders(todayR)) items.push(x);
   for (const x of dueSoon(sharedItems('rbill'), todayR, 7)) { const before = items.length; add(x.date, x.bill.name, `Bill · ${money(x.amount)}`); if (items.length > before) items[items.length - 1].go = () => goLife('recurring'); }
   for (const u of utilities()) {
     const name = `${u.type === 'TV' ? 'TV' : u.type}${u.type === 'Mobile' && u.who ? ' — ' + u.who : ''}${u.provider ? ' (' + u.provider + ')' : ''}`;
@@ -2977,7 +3422,7 @@ function peopleOptions(sel, includeAnyone) {
   for (const n of [myName(), partnerName()]) sel.add(new Option(n, n));
   if (keep) sel.value = keep;
 }
-function renderSharedAll() { renderRecurring(); renderShared(); renderBills(); renderTasks(); renderDeliveries(); renderUtilities(); renderFamily(); renderTravel(); renderPolicies(); renderHouse(); renderCalendar(); renderHome(); renderLost(); }
+function renderSharedAll() { renderExtras(); renderRecurring(); renderShared(); renderBills(); renderTasks(); renderDeliveries(); renderUtilities(); renderFamily(); renderTravel(); renderPolicies(); renderHouse(); renderCalendar(); renderHome(); renderLost(); }
 
 // Shared bills with who-owes-whom
 function renderBills() {
@@ -3222,6 +3667,7 @@ $('btn-shared-add').addEventListener('click', () => {
 $('shared-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-shared-add').click(); });
 
 function initLifeSections() {
+  renderExtras();
   renderRecurring();
   renderUtilities();
   renderSubs();
@@ -3739,7 +4185,7 @@ function handleLaunchParams() {
   if (![...q.keys()].length) return;
   const action = q.get('action');
   const importPayload = q.get('import');
-  if (q.get('go') === 'trains') { history.replaceState(null, '', location.pathname); goLife('trains'); return; }
+  if (GO_SECTIONS.has(q.get('go'))) { const g = q.get('go'); history.replaceState(null, '', location.pathname); goLife(g); return; }
   const hasShared = q.has('title') || q.has('text') || q.has('url');
   history.replaceState(null, '', location.pathname); // don't repeat on refresh
   if (importPayload) {
@@ -4836,7 +5282,7 @@ function refreshPushLabel() {
 // A notification was tapped, or arrived while open → fetch the new things now.
 navigator.serviceWorker?.addEventListener('message', (e) => {
   if (e.data === 'evergreen-sync' && !vault.locked) { syncNow(); checkInbox(true); }
-  if (e.data === 'evergreen-go:trains' && !vault.locked) goLife('trains');
+  if (typeof e.data === 'string' && e.data.startsWith('evergreen-go:') && GO_SECTIONS.has(e.data.slice(13)) && !vault.locked) goLife(e.data.slice(13));
 });
 
 // ----- parcels from your email, collected from your sync server's sealed inbox -----
@@ -5630,7 +6076,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v74';
+const APP_VERSION = 'evergreen-v75';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {

@@ -28,11 +28,23 @@ const COLOURS = {
   plane: ['#6fd3ff', '#2a62e0'],
   train: ['#ffb36b', '#d9541e'],
   shield: ['#7cc7ff', '#2459c9'],
+  bin: ['#8fd16a', '#3c8a2a'],
+  paw: ['#ffbe76', '#d9771e'],
+  gift: ['#ff9ad0', '#d63384'],
+  wifi: ['#7fd7ff', '#1b7fd1'],
+  meal: ['#ffd36b', '#e0831a'],
   alert: ['#ff9a7a', '#d8342b'],
 };
 
 // Symbols drawn on a 48×48 grid. `D` is replaced with the tile's dark colour.
 const GLYPHS = {
+  bin: `<rect x="13" y="16" width="22" height="22" rx="3" fill="#fff"/><rect x="11" y="12" width="26" height="4.5" rx="2" fill="#fff"/><rect x="20" y="9" width="8" height="4" rx="1.5" fill="#fff"/>
+    <g fill="D" opacity=".55"><rect x="18" y="20" width="2.6" height="14" rx="1.3"/><rect x="22.7" y="20" width="2.6" height="14" rx="1.3"/><rect x="27.4" y="20" width="2.6" height="14" rx="1.3"/></g>`,
+  paw: `<ellipse cx="24" cy="30" rx="8" ry="6.5" fill="#fff"/><ellipse cx="15" cy="22" rx="3.3" ry="4.2" fill="#fff"/><ellipse cx="33" cy="22" rx="3.3" ry="4.2" fill="#fff"/><ellipse cx="20" cy="15.5" rx="3.2" ry="4.2" fill="#fff"/><ellipse cx="28" cy="15.5" rx="3.2" ry="4.2" fill="#fff"/>`,
+  gift: `<rect x="11" y="19" width="26" height="7" rx="2" fill="#fff"/><rect x="13" y="26" width="22" height="12" rx="2" fill="#fff" opacity=".9"/>
+    <rect x="22" y="19" width="4" height="19" fill="D" opacity=".6"/><path d="M24 19c-4-7-11-6-9-1.5 1 2 5 1.5 9 1.5zm0 0c4-7 11-6 9-1.5-1 2-5 1.5-9 1.5z" fill="#fff"/>`,
+  wifi: `<path d="M9 20a21 21 0 0 1 30 0" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/><path d="M14.5 25.5a13 13 0 0 1 19 0" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/><path d="M19.5 31a6 6 0 0 1 9 0" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/><circle cx="24" cy="36" r="2.6" fill="#fff"/>`,
+  meal: `<circle cx="24" cy="25" r="11" fill="#fff"/><circle cx="24" cy="25" r="6.5" fill="D" opacity=".35"/><rect x="8.5" y="12" width="2.4" height="26" rx="1.2" fill="#fff"/><path d="M37 12c2.5 2 3 7 0 9v17" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>`,
   gauge: `<path d="M12.5 31a11.5 11.5 0 0 1 23 0z" fill="#fff" opacity=".28"/>
     <path d="M12.5 31a11.5 11.5 0 0 1 23 0" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/>
     <path d="M24 31l7-8.5" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
@@ -134,7 +146,7 @@ export const TILE_ICON = {
   'Calendar': 'calendar', 'Sharing': 'share', 'To-do list': 'tasks', 'Family': 'family', 'Travel': 'plane', 'Trains': 'train', 'Insurance': 'shield', 'Bills & suppliers': 'bolt',
 };
 export const SEC_ICON_NAME = {
-  recurring: 'calendar', deliveries: 'box', documents: 'doc', utilities: 'bolt', subscriptions: 'refresh',
+  recurring: 'calendar', meals: 'meal', bins: 'bin', pets: 'paw', birthdays: 'gift', wifi: 'wifi', deliveries: 'box', documents: 'doc', utilities: 'bolt', subscriptions: 'refresh',
   tax: 'money', home: 'house', health: 'heart', loyalty: 'card', sharing: 'share', shopping: 'cart',
   bills: 'split', tasks: 'tasks', calendar: 'calendar', family: 'family', travel: 'plane', trains: 'train', insurance: 'shield', emergency: 'alert',
 };

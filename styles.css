@@ -830,3 +830,29 @@ input[type=checkbox]:checked { animation: evg-pop .25s ease; }
 .chips .chip { border: 1px solid var(--line); min-height: 36px; padding: 6px 12px; font-size: 14px; cursor: pointer; }
 .chips .chip.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .chips .chip:disabled { opacity: .5; cursor: default; }
+/* household extras */
+.meal-list li { padding: 10px 0; }
+.meal-day { width: 58px; flex-shrink: 0; font-weight: 600; font-size: 14px; color: var(--muted); }
+.meal-today .meal-day { color: var(--accent); }
+.meal-ing { margin-bottom: 8px; }
+.bin-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); vertical-align: -1px; }
+.bin-day { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.bin-day:last-child { border-bottom: 0; }
+.soon-row strong { color: var(--urgent); }
+.pet-info { display: grid; gap: 2px; margin: 6px 0; }
+.wifi-qr { max-width: 220px; margin: 8px auto; background: #fff; border-radius: 12px; padding: 6px; }
+.wifi-qr.big { max-width: 320px; }
+.wifi-qr svg { display: block; width: 100%; height: auto; }
+.wifi-pw { font-family: ui-monospace, monospace; }
+.budget-row { margin: 10px 0; }
+.budget-track { height: 8px; border-radius: 4px; background: var(--btn); overflow: hidden; margin-top: 4px; }
+.budget-fill { height: 100%; background: var(--accent); border-radius: 4px; }
+.budget-fill.over { background: var(--urgent); }
+.tags-col { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
+.check.done span, .check.done a { text-decoration: line-through; color: var(--muted); }
+.inv-quick { align-items: center; gap: 6px; margin-bottom: 10px; }
+.inv-quick button { width: auto; padding: 6px 12px; min-height: 36px; font-size: 14px; }
+.week-nav { width: 44px; min-height: 40px; padding: 0; flex-shrink: 0; font-size: 22px; }
+.bin-names { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: flex-end; }
+.bin-chip { white-space: nowrap; }
+.field input[type=number], .field input[type=url], .field input[type=tel] { width: 100%; }

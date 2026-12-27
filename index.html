@@ -412,8 +412,37 @@
         <ul id="subs-list" class="list"></ul>
       </div>
 
+      <h3 id="sec-meals">Meal planner</h3>
+      <div class="card" id="meals-week"></div>
+
+      <h3 id="sec-bins">Bin day</h3>
+      <div class="card" id="bins-next"></div>
+      <div class="card">
+        <p class="muted small">Add each bin once with a date it was collected and how often it goes. Evergreen works out the rest, shows it on Home the day before and (with notifications on) reminds you at 7pm.</p>
+        <button id="btn-bin-add" class="primary" type="button">+ Add a bin</button>
+        <ul id="bin-list" class="list"></ul>
+      </div>
+
+      <h3 id="sec-pets">Pets</h3>
+      <div class="card">
+        <p class="muted small">Vet, insurance and microchip details, flea/worming/vaccination reminders, vet visits, and a heads-up before the food runs out. Shared with your partner.</p>
+        <button id="btn-pet-add" class="primary" type="button">+ Add a pet</button>
+      </div>
+      <div id="pet-list"></div>
+
+      <h3 id="sec-birthdays">Birthdays &amp; gifts</h3>
+      <div class="card">
+        <p class="muted small">Friends and family birthdays with a gift-idea list for each person — tick ideas off when they're bought. A reminder comes two weeks before, in time for delivery. Family members' birthdays are included automatically.</p>
+        <button id="btn-bday-add" class="primary" type="button">+ Add someone</button>
+        <div id="bday-list"></div>
+      </div>
+
+      <h3 id="sec-wifi">Guest Wi-Fi</h3>
+      <div class="card" id="wifi-card"></div>
+
       <h3 id="sec-recurring">Recurring bills</h3>
       <div class="card" id="rb-summary"></div>
+      <div class="card" id="rb-budget"></div>
       <div class="card">
         <p class="muted small">Mortgage, energy, water, council tax, insurance, internet, and each streaming service. Tap <strong>✓ Paid</strong> when one goes out (change the amount if it's different) and Evergreen learns what each really costs, spots price rises and forecasts the year ahead — with ideas for where to save. Shared with your partner.</p>
         <button id="btn-rb-add" class="primary" type="button">+ Add a recurring bill</button>
@@ -452,7 +481,8 @@
       <h3 id="sec-home">Contents &amp; maintenance</h3>
       <div class="card">
         <h2>Contents inventory</h2>
-        <p class="muted small">A record of valuables for an insurance claim. Serial numbers and photos make claims far easier.</p>
+        <p class="muted small">A record of valuables for an insurance claim, plus receipts: snap the receipt when you buy something and Evergreen reminds you before the return window and warranty run out.</p>
+        <button id="btn-receipt" type="button">📸 Add a receipt</button>
         <div id="inv-total" class="status"></div>
         <details class="inner-form" id="inv-form">
           <summary>Add an item</summary>
@@ -465,6 +495,11 @@
           <div class="grid2">
             <label class="field">Bought<input id="inv-bought" type="date"></label>
             <label class="field">Warranty until<input id="inv-warranty" type="date"></label>
+          </div>
+          <div class="row inv-quick"><span class="muted small">Warranty:</span><button type="button" data-wy="1">1 year</button><button type="button" data-wy="2">2 years</button><button type="button" data-wy="3">3 years</button></div>
+          <div class="grid2">
+            <label class="field">Shop<input id="inv-shop" type="text" placeholder="optional"></label>
+            <label class="field">Return within<select id="inv-return"><option value="">—</option><option value="14">14 days</option><option value="28">28 days</option><option value="30">30 days</option><option value="60">60 days</option><option value="90">90 days</option></select></label>
           </div>
           <label class="field">Photo — opens the camera, or pick a file<input id="inv-photo" type="file" accept="image/*" capture="environment"></label>
           <button id="btn-inv-add" class="primary">Add item</button>

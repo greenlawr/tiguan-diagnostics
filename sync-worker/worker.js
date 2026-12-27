@@ -9,6 +9,7 @@ import { handlePush, notifyOthers } from './push.js';
 import { dropMessage, handleInbox, deleteInbox } from './inbox.js';
 import { handleGcal } from './gcal.js';
 import { handleTrainAlert, runTrainAlerts, deleteTrainAlerts } from './trainalert.js';
+import { handleNudges, runNudges, deleteNudges } from './nudges.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -245,6 +246,15 @@ export default {
       return json(r.body, r.status || 200);
     }
 
+    // Reminder nudges (bins, pets, birthdays…): GET /nudges?h=&d=<device>, POST {device, nudges:[{at, kind}]}
+    if (url.pathname.replace(/\/+$/, '').endsWith('/nudges') && ['GET', 'POST'].includes(request.method)) {
+      const hid = url.searchParams.get('h') || '';
+      if (!/^[a-f0-9]{16,64}$/.test(hid) || !(await env.HOUSEHOLD.get(hid))) return json({ error: 'unknown household — sync once first' }, 403);
+      if (!(await authorised(request, env, hid))) return json({ error: 'not allowed' }, 401);
+      const r = await handleNudges(request, env, hid);
+      return json(r.body, r.status || 200);
+    }
+
     // Shared encrypted files: PUT / GET / DELETE /blob?h=<household>&id=<file id>
     if (url.pathname.replace(/\/+$/, '').endsWith('/blob')) return handleBlob(request, env, url);
 
@@ -275,6 +285,7 @@ export default {
         await env.HOUSEHOLD.delete('push:' + hid);
         await deleteInbox(env, hid);
         await deleteTrainAlerts(env, hid);
+        await deleteNudges(env, hid);
         await deleteAllBlobs(env, hid);
         return json({ ok: true });
       }
@@ -332,6 +343,6 @@ export default {
   // Timer (wrangler.jsonc → triggers): look at the Euston ⇄ Berkhamsted boards so
   // platforms are learnt even when nobody has the app open.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.all([learnTrains(env).catch(() => {}), runTrainAlerts(env).catch(() => {})]));
+    ctx.waitUntil(Promise.all([learnTrains(env).catch(() => {}), runTrainAlerts(env).catch(() => {}), runNudges(env).catch(() => {})]));
   },
 };
