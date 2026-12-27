@@ -1,3 +1,4 @@
+import { fetchRecipe } from './recipe.js';
 // Public-information lookups for Evergreen. Personal details never come here:
 // phones ask only for public facts (tariffs for a region, trains between two
 // stations, advice for a country…) and do any comparing with private data on
@@ -314,6 +315,7 @@ export async function handleInfo(env, url, kind) {
         if (!crsOk(from) || (to && !crsOk(to))) return { status: 400, body: { error: 'station codes are three letters, e.g. EUS' } };
         return { body: await trainBoard(env, from, to) }; // live, never cached
       }
+      case 'recipe': return await fetchRecipe(q('url'));
       case 'bankholidays': return { body: await cached(env, 'bankhols', 86400, bankHolidays) };
       case 'advice': {
         const slug = q('country').toLowerCase();

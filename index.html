@@ -413,7 +413,19 @@
       </div>
 
       <h3 id="sec-meals">Meal planner</h3>
+      <div class="seg" id="meals-tabs" role="tablist" aria-label="Meal planner">
+        <button type="button" role="tab" data-mt="plan" aria-selected="true">📅 Plan</button>
+        <button type="button" role="tab" data-mt="recipes" aria-selected="false">📖 Recipes</button>
+      </div>
       <div class="card" id="meals-week"></div>
+      <div id="recipes-box" hidden>
+        <div class="card">
+          <div class="row"><button type="button" class="primary" id="btn-recipe-link">🔗 Save from a link</button><button type="button" id="btn-recipe-add">✏️ Write one</button></div>
+          <input type="search" id="recipe-search" placeholder="Search recipes or ingredients" aria-label="Search recipes" autocomplete="off">
+          <div class="chips" id="recipe-tags" style="margin-top:10px"></div>
+        </div>
+        <div id="recipe-list"></div>
+      </div>
 
       <h3 id="sec-bins">Bin day</h3>
       <div class="card" id="bins-next"></div>

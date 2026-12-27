@@ -30,6 +30,7 @@ import { BILL_TYPES, BILL_ICON, CAN_SWITCH, COMPARE_LINKS, contractNudge, priceC
 import { makeInboxKeys, newInboxId, unseal, inboxAddress } from './inbox.js';
 import { capFor, nextCap, tariffCost, compareTariffs, yearlyFromReadings, TYPICAL, REGIONS } from './energy.js';
 import { groupByAisle, aisleLabel } from './aisles.js';
+import { RECIPE_TAGS, scaleIngredients, splitSteps, splitLines, minutesText, totalMinutes, lastPlanned, suggestRecipes, filterRecipes, looksLikeRecipe } from './recipes.js';
 import { BIN_COLOURS, nextBinDate, binDays, CARE_PRESETS, careNext, foodPlan, nextBirthdayDate, giftTotals, weekDates, splitIngredients, shoppingFromMeals, mealLibrary, budgetStatus, wifiQrText, returnByDate, warrantyFrom, buildNudges } from './extras.js';
 import { FREQS, CATEGORIES, KINDS, MONTHS_SHORT, skipMonths, savingsTips, nextDueDate, billStats, planAmount, yearlyCost, monthlyCost, forecastMonths, dueSoon, combinedOutgoings, stepDate } from './recurring.js';
 import { uploadSharedFile, downloadSharedFile, deleteSharedFile, savePrivateFile, loadPrivateFile, deletePrivateFile, exportPrivateFiles, importPrivateFiles, checkFileSize } from './files.js';
@@ -328,7 +329,7 @@ function sectionSummary(name) {
       case 'travel': { const t = upcomingTrip(); return t ? `${t.title} ${tripStatus(t, today)}` : 'No trips planned'; }
       case 'tax': { const m = moneyOverview(store.load(SUBS_KEY, []), utilities(), policies()); return m.monthly ? `${money(m.monthly)} a month out` : 'Outgoings & tax dates'; }
       case 'recurring': { const b = sharedItems('rbill'); if (!b.length) return 'Track & forecast your bills'; const c = combinedOutgoings(b, { subs: store.load(SUBS_KEY, []), utils: utilities(), policies: policies() }, today); return `${plural(b.length, 'bill')} · ~${money(c.monthly)}/mo`; }
-      case 'meals': { const w = weekDates(today); const n = sharedItems('meal').filter((m) => w.includes(m.date)).length; return n ? `${n} of 7 dinners planned` : 'Plan the week'; }
+      case 'meals': { const w = weekDates(today); const n = sharedItems('meal').filter((m) => w.includes(m.date)).length; const rc = sharedItems('recipe').length; return [n ? `${n} of 7 dinners planned` : 'Plan the week', rc ? plural(rc, 'recipe') : ''].filter(Boolean).join(' · '); }
       case 'bins': { const d = binDays(sharedItems('bin'), today, 1)[0]; return d ? `${d.date === today ? 'Today' : dayLabel(d.date)}: ${d.bins.map((b) => b.name).join(', ')}` : 'Add your bins'; }
       case 'pets': { const p = sharedItems('pet'); return p.length ? p.map((x) => x.name).join(', ') : 'Vet, flea & food reminders'; }
       case 'birthdays': { const n = birthdayPeople(today)[0]; return n ? `${n.name} ${n.nb.days === 0 ? 'today 🎂' : 'in ' + plural(n.nb.days, 'day')}` : 'Birthdays & gift ideas'; }
@@ -2179,7 +2180,7 @@ function xButtons(onSave, saveText = 'Save') {
 function xChanged(msg) { scheduleSync(); renderExtras(); renderDashboard(); syncNudgesSoon(); if (msg) toast(msg); haptic(); }
 
 function renderExtras() {
-  try { renderMeals(); } catch (e) { console.warn(e); }
+  try { renderMeals(); renderRecipes(); } catch (e) { console.warn(e); }
   try { renderBins(); } catch (e) { console.warn(e); }
   try { renderPets(); } catch (e) { console.warn(e); }
   try { renderBirthdays(); } catch (e) { console.warn(e); }
@@ -2244,7 +2245,7 @@ function renderMeals() {
     const dayName = new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' });
     const li = el('li', { class: 'tappable' + (d === today ? ' meal-today' : '') },
       el('div', { class: 'line' }, el('span', { class: 'meal-day', text: dayName }),
-        el('div', { style: 'flex:1;min-width:0' }, el('div', { class: m ? 'name' : 'muted', text: m ? m.title : '+ Add dinner' }), m && m.ingredients?.length ? el('div', { class: 'sub', text: m.ingredients.join(', ') }) : null)));
+        el('div', { style: 'flex:1;min-width:0' }, el('div', { class: m ? 'name' : 'muted', text: m ? (m.recipeId ? '📖 ' : '') + m.title : '+ Add dinner' }), m && m.ingredients?.length ? el('div', { class: 'sub', text: m.ingredients.join(', ') }) : null)));
     li.addEventListener('click', () => openMealEditor(d, m));
     ul.append(li);
   }
@@ -2262,26 +2263,53 @@ function renderMeals() {
   box.append(send, remind);
 }
 function openMealEditor(date, m) {
-  const lib = mealLibrary(sharedItems('meal'));
+  const meals = sharedItems('meal');
+  const recipes = sharedItems('recipe');
+  const recipeTitles = new Set(recipes.map((r) => r.title.trim().toLowerCase()));
+  const lib = mealLibrary(meals).filter((x) => !recipeTitles.has(x.title.toLowerCase()));
   const listId = 'meal-lib';
+  let recipeId = m?.recipeId && recipeById(m.recipeId) ? m.recipeId : '';
   const title = xInput('text', m?.title, 'e.g. Spaghetti bolognese', { list: listId, autocomplete: 'off' });
-  const dl = el('datalist', { id: listId }, ...lib.map((x) => el('option', { value: x.title })));
-  const ing = el('textarea', { rows: '4', placeholder: 'Ingredients — one per line or separated by commas' });
+  const dl = el('datalist', { id: listId }, ...[...recipes.map((r) => r.title), ...lib.map((x) => x.title)].map((t) => el('option', { value: t })));
+  const ing = el('textarea', { rows: '5', placeholder: 'Ingredients — one per line or separated by commas' });
   ing.value = (m?.ingredients || []).join('\n');
-  title.addEventListener('change', () => { const hit = lib.find((x) => x.title.toLowerCase() === title.value.trim().toLowerCase()); if (hit && !ing.value.trim()) ing.value = hit.ingredients.join('\n'); });
-  const favs = lib.slice(0, 8);
-  const quick = favs.length ? el('div', { class: 'chips' }, ...favs.map((f) => { const c = el('button', { type: 'button', class: 'chip', text: f.title }); c.addEventListener('click', () => { title.value = f.title; ing.value = f.ingredients.join('\n'); }); return c; })) : null;
+  const serves = xInput('number', m?.servings || '', '', { inputmode: 'numeric', min: '1', max: '24' });
+  const servesField = xField('Servings', serves);
+  const openBtn = el('button', { class: 'link', type: 'button', text: '📖 Open the recipe' });
+  openBtn.addEventListener('click', () => { closeSheet(); openRecipe(recipeId, Number(serves.value) || 0); });
+  const syncRecipeUi = () => { servesField.hidden = !recipeId; openBtn.hidden = !recipeId; };
+  const useRecipe = (r) => {
+    recipeId = r.id; title.value = r.title;
+    serves.value = r.servings || '';
+    ing.value = (r.ingredients || []).join('\n');
+    syncRecipeUi();
+  };
+  serves.addEventListener('change', () => { const r = recipeById(recipeId); if (r?.servings && Number(serves.value) > 0) ing.value = scaleIngredients(r.ingredients, r.servings, Number(serves.value)).join('\n'); });
+  title.addEventListener('change', () => {
+    const t = title.value.trim().toLowerCase();
+    const r = recipes.find((x) => x.title.trim().toLowerCase() === t);
+    if (r) return useRecipe(r);
+    if (recipeId && recipeById(recipeId)?.title.trim().toLowerCase() !== t) { recipeId = ''; syncRecipeUi(); }
+    const hit = lib.find((x) => x.title.toLowerCase() === t);
+    if (hit && !ing.value.trim()) ing.value = hit.ingredients.join('\n');
+  });
+  const ideas = suggestRecipes(recipes, meals, todayISO(), { weekDates: weekDates(date) });
+  const ideaChips = ideas.length ? el('div', { class: 'chips' }, ...ideas.map((r) => { const c = el('button', { type: 'button', class: 'chip', text: (r.fav ? '★ ' : '') + r.title, title: r.lastHad ? `Last had ${xShort(r.lastHad)}` : 'Not had yet' }); c.addEventListener('click', () => useRecipe(r)); return c; })) : null;
+  const favs = lib.slice(0, ideas.length ? 4 : 8);
+  const quick = favs.length ? el('div', { class: 'chips' }, ...favs.map((f) => { const c = el('button', { type: 'button', class: 'chip', text: f.title }); c.addEventListener('click', () => { recipeId = ''; syncRecipeUi(); title.value = f.title; ing.value = f.ingredients.join('\n'); }); return c; })) : null;
   const nodes = [el('h2', { text: new Date(date + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) }),
+    ideaChips ? el('div', { class: 'field-label', text: 'From your recipes — not had for a while' }) : null, ideaChips,
     quick ? el('div', { class: 'field-label', text: 'Your regulars' }) : null, quick,
-    xField('Dinner', title), dl, xField('Ingredients', ing),
+    xField('Dinner', title), dl, servesField, xField('Ingredients', ing), openBtn,
     xButtons(() => {
-      const data = { date, title: title.value.trim(), ingredients: splitIngredients(ing.value) };
+      const data = { date, title: title.value.trim(), ingredients: parseIngText(ing.value), recipeId: recipeId || '', servings: recipeId ? Number(serves.value) || 0 : 0 };
       if (!data.title) return toast('What\'s for dinner?');
       if (m) sharedUpdate(m.id, data); else sharedAdd('meal', { ...data, by: myName() });
       closeSheet(); xChanged('Saved ✓');
     })];
   if (m) { const del = el('button', { class: 'link danger', text: 'Clear this day' }); del.addEventListener('click', () => { sharedRemove(m.id); closeSheet(); xChanged('Cleared'); }); nodes.push(del); }
   openSheet(...nodes);
+  syncRecipeUi();
 }
 function openMealShopping(meals) {
   const need = shoppingFromMeals(meals);
@@ -2298,6 +2326,286 @@ function openMealShopping(meals) {
       closeSheet(); scheduleSync(); renderShared(); renderDashboard();
       toast(n ? `Added ${n} item${n === 1 ? '' : 's'} to the shopping list ✓` : 'Nothing new to add', n ? { actionLabel: 'View', onAction: () => goLife('shopping') } : {});
     }, 'Add to list'));
+}
+
+// ---------- recipes (a tab inside the meal planner) ----------
+let mealsTab = 'plan';
+let recipeQuery = '', recipeTag = '';
+const parseIngText = (t) => (/\n/.test(String(t).trim()) ? splitLines(t) : splitIngredients(t));
+const recipeById = (id) => sharedItems('recipe').find((r) => r.id === id) || null;
+function showMealsTab(tab) {
+  mealsTab = tab;
+  for (const b of document.querySelectorAll('#meals-tabs button')) b.setAttribute('aria-selected', String(b.dataset.mt === tab));
+  if ($('meals-week')) $('meals-week').hidden = tab !== 'plan';
+  if ($('recipes-box')) $('recipes-box').hidden = tab !== 'recipes';
+  if (tab === 'recipes') renderRecipes();
+}
+document.querySelectorAll('#meals-tabs button').forEach((b) => b.addEventListener('click', () => { showMealsTab(b.dataset.mt); haptic(); }));
+function recipeMeta(r) {
+  return [minutesText(totalMinutes(r)), r.servings ? `serves ${r.servings}` : '', ...(r.tags || []).slice(0, 2)].filter(Boolean).join(' · ');
+}
+function renderRecipes() {
+  const out = $('recipe-list'), tagsBox = $('recipe-tags');
+  if (!out || !tagsBox) return;
+  const all = sharedItems('recipe');
+  const used = new Set(all.flatMap((r) => r.tags || []));
+  const tags = ['★', ...RECIPE_TAGS.filter((t) => used.has(t)), ...[...used].filter((t) => !RECIPE_TAGS.includes(t))];
+  tagsBox.replaceChildren(...(all.length ? tags : []).map((t) => {
+    const c = el('button', { type: 'button', class: 'chip' + (recipeTag === t ? ' active' : ''), text: t === '★' ? '★ Favourites' : t, 'aria-pressed': String(recipeTag === t) });
+    c.addEventListener('click', () => { recipeTag = recipeTag === t ? '' : t; renderRecipes(); });
+    return c;
+  }));
+  const list = filterRecipes(all, recipeQuery, recipeTag);
+  const last = lastPlanned(all, sharedItems('meal'), todayISO());
+  out.replaceChildren();
+  if (!all.length) {
+    out.append(el('div', { class: 'card' }, el('p', { class: 'muted small', text: 'Save recipes from BBC Good Food, Jamie Oliver, Mob and most other recipe sites — tap “Save from a link” and paste the page address. On Android you can also share a recipe page straight to Evergreen from Chrome.' })));
+    return;
+  }
+  if (!list.length) { out.append(el('p', { class: 'muted small', text: 'No recipes match.' })); return; }
+  const ul = el('ul', { class: 'list recipe-list' });
+  for (const r of list) {
+    const thumb = r.thumb ? el('img', { class: 'recipe-thumb', src: r.thumb, alt: '' }) : el('div', { class: 'recipe-thumb none', 'aria-hidden': 'true', text: '🍽️' });
+    const had = last.get(r.id);
+    const li = el('li', { class: 'tappable' }, el('div', { class: 'line recipe-row' }, thumb,
+      el('div', { style: 'flex:1;min-width:0' }, el('div', { class: 'name', text: (r.fav ? '★ ' : '') + r.title }), el('div', { class: 'sub', text: recipeMeta(r) }), had ? el('div', { class: 'sub', text: `Last had ${xShort(had)}` }) : null)));
+    li.addEventListener('click', () => openRecipe(r.id));
+    ul.append(li);
+  }
+  out.append(el('div', { class: 'card' }, ul));
+}
+$('recipe-search')?.addEventListener('input', (e) => { recipeQuery = e.target.value; renderRecipes(); });
+$('btn-recipe-add')?.addEventListener('click', () => openRecipeEditor(null));
+$('btn-recipe-link')?.addEventListener('click', () => openRecipeLink(''));
+
+function openRecipe(id, servingsWanted) {
+  const r = recipeById(id);
+  if (!r) return;
+  let serves = servingsWanted || r.servings || 0;
+  const img = r.thumb ? el('img', { class: 'recipe-hero', src: r.thumb, alt: '' }) : null;
+  if (img && r.photoBlob?.blobId) fileUrl(r.photoBlob).then((u) => { img.src = u; }).catch(() => {});
+  const ingBox = el('ul', { class: 'recipe-ings' });
+  const scaled = () => scaleIngredients(r.ingredients, r.servings, serves);
+  const drawIngs = () => ingBox.replaceChildren(...scaled().map((t) => el('li', { text: t })));
+  drawIngs();
+  const servesLabel = el('strong', { text: serves ? `Serves ${serves}` : 'Ingredients' });
+  const step = (d) => { serves = Math.max(1, Math.min(24, serves + d)); servesLabel.textContent = `Serves ${serves}`; drawIngs(); };
+  const minus = el('button', { class: 'week-nav', type: 'button', text: '−', 'aria-label': 'Fewer servings' }); minus.addEventListener('click', () => step(-1));
+  const plus = el('button', { class: 'week-nav', type: 'button', text: '+', 'aria-label': 'More servings' }); plus.addEventListener('click', () => step(1));
+  const method = el('ol', { class: 'recipe-method' });
+  let stepNo = 1;
+  for (const s of r.method || []) method.append(s.startsWith('## ') ? el('li', { class: 'recipe-sec', text: s.slice(3) }) : el('li', { value: String(stepNo++), text: s }));
+  const fav = el('button', { class: 'link', type: 'button', text: r.fav ? '★ Favourite' : '☆ Favourite', 'aria-pressed': String(!!r.fav) });
+  fav.addEventListener('click', () => { const on = !recipeById(id)?.fav; sharedUpdate(id, { fav: on }); scheduleSync(); fav.textContent = on ? '★ Favourite' : '☆ Favourite'; fav.setAttribute('aria-pressed', String(on)); renderRecipes(); });
+  const cook = el('button', { class: 'primary', type: 'button', text: '👩‍🍳 Start cooking' }); cook.addEventListener('click', () => { closeSheet(); openCookMode(id, serves); });
+  const plan = el('button', { type: 'button', text: '📅 Plan for a day' }); plan.addEventListener('click', () => openPlanRecipe(id, serves));
+  const shop = el('button', { type: 'button', text: '🛒 Add to shopping list' }); shop.addEventListener('click', () => openMealShopping([{ title: r.title, ingredients: scaled() }]));
+  const edit = el('button', { class: 'link', type: 'button', text: 'Edit' }); edit.addEventListener('click', () => openRecipeEditor(recipeById(id)));
+  const times = [r.prepMins ? `Prep ${minutesText(r.prepMins)}` : '', r.cookMins ? `Cook ${minutesText(r.cookMins)}` : ''].filter(Boolean).join(' · ');
+  let src = null;
+  if (r.source && /^https:\/\//.test(r.source)) { try { src = el('a', { href: r.source, target: '_blank', rel: 'noopener noreferrer', text: `From ${new URL(r.source).hostname.replace(/^www\./, '')} ↗` }); } catch { /* bad link */ } }
+  openSheet(img, el('div', { class: 'line' }, el('h2', { text: r.title, style: 'margin:0' }), fav),
+    el('div', { class: 'sub', text: [times, ...(r.tags || [])].filter(Boolean).join(' · ') }),
+    el('div', { class: 'row recipe-actions' }, cook), el('div', { class: 'row' }, plan, shop),
+    el('div', { class: 'line recipe-serves' }, servesLabel, r.servings ? el('span', { class: 'row', style: 'gap:6px;margin:0' }, minus, plus) : null),
+    ingBox,
+    r.method?.length ? el('h3', { class: 'home-h', text: 'Method' }) : null, method,
+    r.notes ? el('div', { class: 'recipe-notes' }, el('strong', { text: 'Notes: ' }), r.notes) : null,
+    el('div', { class: 'line' }, src || el('span'), edit));
+}
+
+function openPlanRecipe(id, serves) {
+  const r = recipeById(id);
+  const today = todayISO();
+  const meals = sharedItems('meal');
+  const taken = new Set(meals.map((m) => m.date));
+  let first = today; for (let i = 0; i < 14 && taken.has(first); i++) first = isoPlus(first, 1);
+  const date = xInput('date', first);
+  const note = el('p', { class: 'muted small' });
+  const check = () => { const m = meals.find((x) => x.date === date.value); note.textContent = m ? `This replaces ${m.title} on that day.` : ''; };
+  date.addEventListener('input', check); check();
+  openSheet(el('h2', { text: `Plan ${r.title}` }), xField('Which day?', date), note,
+    xButtons(() => {
+      if (!date.value) return toast('Choose a day.');
+      const data = { date: date.value, title: r.title, ingredients: scaleIngredients(r.ingredients, r.servings, serves), recipeId: id, servings: serves || r.servings || 0 };
+      const existing = meals.find((x) => x.date === date.value);
+      if (existing) sharedUpdate(existing.id, data); else sharedAdd('meal', { ...data, by: myName() });
+      closeSheet(); xChanged(`Planned for ${dayLabel(date.value)} ✓`);
+    }, 'Plan it'));
+}
+
+function pickImage() {
+  return new Promise((resolve) => {
+    const input = el('input', { type: 'file', accept: 'image/*', style: 'position:fixed;left:-9999px;width:1px;height:1px;opacity:0' });
+    document.body.append(input);
+    const done = (f) => { setTimeout(() => input.remove(), 1000); resolve(f); };
+    input.addEventListener('cancel', () => done(null));
+    input.addEventListener('change', () => done(input.files[0] || null));
+    input.click();
+  });
+}
+async function dataUrlToFile(dataUrl, name = 'recipe.jpg') {
+  const b = await (await fetch(dataUrl)).blob();
+  return new File([b], name, { type: b.type || 'image/jpeg' });
+}
+
+function openRecipeEditor(r, prefill = null) {
+  const p = prefill || r || {};
+  const title = xInput('text', p.title, 'e.g. Chicken traybake');
+  const serves = xInput('number', p.servings || '', 'e.g. 4', { inputmode: 'numeric', min: '1', max: '24' });
+  const prep = xInput('number', p.prepMins || '', 'mins', { inputmode: 'numeric', min: '0' });
+  const cookT = xInput('number', p.cookMins || '', 'mins', { inputmode: 'numeric', min: '0' });
+  const ings = el('textarea', { rows: '7', placeholder: 'One per line, e.g.\n500g beef mince\n2 onions, chopped\n1 x 400g tin chopped tomatoes' });
+  ings.value = (p.ingredients || []).join('\n');
+  const method = el('textarea', { rows: '8', placeholder: 'One step per line (or separate steps with a blank line)' });
+  method.value = (p.method || []).join('\n');
+  const notes = el('textarea', { rows: '2', placeholder: 'e.g. Jess likes less chilli · doubles well for the freezer' });
+  notes.value = p.notes || '';
+  const source = xInput('url', p.source, 'https://… (optional)');
+  const tagSet = new Set(p.tags || []);
+  const tagBox = el('div', { class: 'chips' }, ...RECIPE_TAGS.map((t) => {
+    const c = el('button', { type: 'button', class: 'chip' + (tagSet.has(t) ? ' active' : ''), text: t, 'aria-pressed': String(tagSet.has(t)) });
+    c.addEventListener('click', () => { if (tagSet.has(t)) tagSet.delete(t); else tagSet.add(t); c.classList.toggle('active', tagSet.has(t)); c.setAttribute('aria-pressed', String(tagSet.has(t))); });
+    return c;
+  }));
+  // Photo: an imported one, a newly picked one, or the existing one.
+  let newPhoto = prefill?.imageData ? { src: prefill.imageData } : null;
+  let removePhoto = false;
+  const preview = el('div', { class: 'recipe-photo-edit' });
+  const drawPhoto = () => {
+    const src = newPhoto?.src || (!removePhoto && r?.thumb) || '';
+    const pick = el('button', { type: 'button', text: src ? '📷 Change photo' : '📷 Add a photo' });
+    pick.addEventListener('click', async () => {
+      const f = await pickImage();
+      if (!f) return;
+      try { newPhoto = { src: await compressImage(f, 1600, 0.85) }; removePhoto = false; drawPhoto(); } catch (e) { toast(e.message || 'Couldn\'t open that photo.'); }
+    });
+    const rm = src ? el('button', { type: 'button', class: 'link danger', text: 'Remove photo' }) : null;
+    rm?.addEventListener('click', () => { newPhoto = null; removePhoto = true; drawPhoto(); });
+    preview.replaceChildren(...[src ? el('img', { class: 'recipe-hero', src, alt: '' }) : null, el('div', { class: 'row' }, pick, rm)].filter(Boolean));
+  };
+  drawPhoto();
+  const save = async () => {
+    const data = {
+      title: title.value.trim(), servings: Number(serves.value) || 0, prepMins: Number(prep.value) || 0, cookMins: Number(cookT.value) || 0,
+      ingredients: splitLines(ings.value), method: splitSteps(method.value).map((s) => s), notes: notes.value.trim(), source: source.value.trim(), tags: [...tagSet],
+    };
+    // Keep "## Section" headings as their own lines when the method was written one-per-line.
+    if (!/\n\s*\n/.test(method.value)) data.method = splitLines(method.value);
+    if (!data.title) return toast('Give the recipe a name.');
+    if (!data.ingredients.length && !data.method.length) return toast('Add the ingredients or the method.');
+    closeSheet();
+    let id = r?.id;
+    if (id) sharedUpdate(id, data); else id = sharedAdd('recipe', { ...data, fav: false, by: myName(), added: todayISO() });
+    if (removePhoto && r?.photoBlob) { dropFiles([r.photoBlob]); const all = store.load(SHARED_KEY, {}); if (all[id]) { delete all[id].thumb; delete all[id].photoBlob; all[id].updatedAt = stamp(all[id]); store.save(SHARED_KEY, all); } }
+    else if (removePhoto) sharedUpdate(id, { thumb: '' });
+    if (newPhoto) {
+      try {
+        const file = await dataUrlToFile(newPhoto.src);
+        const thumb = await compressImage(file, 320, 0.66);
+        const all = store.load(SHARED_KEY, {});
+        if (JSON.stringify(all).length + thumb.length > SHARED_PHOTO_BUDGET + 200_000) { toast('Saved — but the shared space is too full for the photo.'); }
+        else {
+          let blob = null;
+          if (paired()) {
+            try {
+              const full = await dataUrlToFile(await compressImage(file, 1600, 0.85));
+              const s = settings();
+              const meta = await uploadSharedFile({ serverUrl: s.syncUrl, code: s.householdCode, file: full });
+              blob = { blobId: meta.blobId, type: meta.type, size: meta.size };
+            } catch { /* thumbnail only */ }
+          }
+          const old = recipeById(id)?.photoBlob;
+          if (old?.blobId && old.blobId !== blob?.blobId) dropFiles([old]);
+          sharedUpdate(id, { thumb, ...(blob ? { photoBlob: blob } : {}) });
+        }
+      } catch { /* recipe saved without the photo */ }
+    }
+    scheduleSync(); renderRecipes(); renderMeals(); haptic();
+    toast(r ? 'Recipe saved ✓' : 'Recipe added ✓', { actionLabel: 'View', onAction: () => openRecipe(id) });
+  };
+  const nodes = [el('h2', { text: r ? 'Edit recipe' : prefill ? 'Check and save' : 'New recipe' }),
+    prefill && !r ? el('p', { class: 'muted small', text: 'Here\'s what the page had. Change anything you like, then save.' }) : null,
+    xField('Name', title), preview,
+    el('div', { class: 'grid3' }, xField('Serves', serves), xField('Prep (min)', prep), xField('Cook (min)', cookT)),
+    xField('Ingredients', ings), xField('Method', method),
+    el('div', { class: 'field-label', text: 'Tags' }), tagBox,
+    xField('Notes', notes), xField('Where it\'s from', source),
+    xButtons(() => { save(); })];
+  if (r) {
+    const del = el('button', { class: 'link danger', text: 'Delete recipe' });
+    del.addEventListener('click', () => { if (!confirm(`Delete ${r.title}?`)) return; if (r.photoBlob) dropFiles([r.photoBlob]); sharedRemove(r.id); closeSheet(); scheduleSync(); renderRecipes(); toast('Recipe deleted'); });
+    nodes.push(del);
+  }
+  openSheet(...nodes);
+}
+
+function openRecipeLink(link, auto = false) {
+  const url = xInput('url', link, 'Paste the recipe page address', { autocomplete: 'off' });
+  const status = el('p', { class: 'muted small', text: 'Works with most recipe sites. Only the link goes to your sync server, which reads the page and sends back the recipe; nothing is kept there.' });
+  const go = el('button', { class: 'primary', type: 'button', text: 'Get recipe' });
+  const pasteBtn = navigator.clipboard?.readText ? el('button', { type: 'button', text: '📋 Paste' }) : null;
+  pasteBtn?.addEventListener('click', async () => { try { const t = await navigator.clipboard.readText(); const m = t.match(/https?:\/\/\S+/); if (m) url.value = m[0]; } catch { toast('Long-press the box and choose Paste instead.'); } });
+  const fetchIt = async () => {
+    const link = (url.value.match(/https?:\/\/\S+/) || [url.value.trim()])[0];
+    if (!/^https?:\/\//.test(link)) return toast('Paste the full link, starting https://');
+    const dup = sharedItems('recipe').find((r) => r.source && r.source === link);
+    if (dup) { closeSheet(); toast('You\'ve already saved that one'); return openRecipe(dup.id); }
+    go.disabled = true; go.textContent = 'Reading the page…'; status.textContent = 'This takes a few seconds.';
+    try {
+      const data = await info('recipe', { url: link });
+      openRecipeEditor(null, { ...data, source: data.source || link });
+    } catch (e) {
+      go.disabled = false; go.textContent = 'Try again';
+      status.textContent = `${e.message || 'That didn\'t work'}.`;
+    }
+  };
+  go.addEventListener('click', fetchIt);
+  const manual = el('button', { class: 'link', type: 'button', text: 'Type it in instead' });
+  manual.addEventListener('click', () => openRecipeEditor(null, { source: /^https:\/\//.test(url.value.trim()) ? url.value.trim() : '' }));
+  openSheet(el('h2', { text: 'Save a recipe from a website' }), xField('Link', url), status, el('div', { class: 'row' }, ...[pasteBtn, go].filter(Boolean)), manual);
+  if (auto && link) fetchIt();
+}
+
+// ----- cooking mode: big steps, screen kept on -----
+let cookLock = null;
+async function holdScreen(on) {
+  try {
+    if (on && 'wakeLock' in navigator) cookLock = await navigator.wakeLock.request('screen');
+    else if (!on && cookLock) { await cookLock.release(); cookLock = null; }
+  } catch { /* not supported / not allowed */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && document.querySelector('.cook-view')) holdScreen(true); });
+function openCookMode(id, serves) {
+  const r = recipeById(id);
+  if (!r) return;
+  const steps = []; let heading = '';
+  for (const s of r.method || []) { if (s.startsWith('## ')) heading = s.slice(3); else { steps.push({ heading, text: s }); heading = ''; } }
+  const ings = scaleIngredients(r.ingredients, r.servings, serves);
+  let i = 0, showIngs = !steps.length;
+  const view = el('div', { class: 'cook-view', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Cooking ${r.title}` });
+  const close = () => { view.remove(); holdScreen(false); document.removeEventListener('keydown', keys); };
+  const keys = (e) => { if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') close(); };
+  const go = (d) => { i = Math.max(0, Math.min(steps.length - 1, i + d)); showIngs = false; draw(); haptic(); };
+  const draw = () => {
+    const x = el('button', { class: 'cook-close', type: 'button', text: '✕', 'aria-label': 'Stop cooking' }); x.addEventListener('click', close);
+    const tog = el('button', { class: 'cook-tog', type: 'button', text: showIngs ? 'Back to the steps' : `Ingredients${serves ? ` (serves ${serves})` : ''}` });
+    tog.addEventListener('click', () => { showIngs = !showIngs; draw(); });
+    const prev = el('button', { class: 'cook-nav', type: 'button', text: '‹ Back' }); prev.disabled = i === 0 || showIngs; prev.addEventListener('click', () => go(-1));
+    const next = el('button', { class: 'cook-nav primary', type: 'button', text: i >= steps.length - 1 ? 'Done 🎉' : 'Next ›' });
+    next.addEventListener('click', () => { if (showIngs) { showIngs = false; draw(); } else if (i >= steps.length - 1) { close(); toast(`Enjoy your ${r.title} 😋`); } else go(1); });
+    const body = showIngs
+      ? el('ul', { class: 'cook-ings' }, ...ings.map((t) => { const cb = el('input', { type: 'checkbox' }); return el('li', {}, el('label', { class: 'check' }, cb, ' ', t)); }))
+      : el('div', { class: 'cook-step' }, steps[i]?.heading ? el('div', { class: 'cook-heading', text: steps[i].heading }) : null, el('p', { text: steps[i]?.text || 'No method saved for this recipe.' }));
+    view.replaceChildren(
+      el('div', { class: 'cook-top' }, el('div', {}, el('div', { class: 'cook-title', text: r.title }), steps.length && !showIngs ? el('div', { class: 'cook-count', text: `Step ${i + 1} of ${steps.length}` }) : null), x),
+      steps.length ? el('div', { class: 'cook-progress', 'aria-hidden': 'true' }, el('div', { style: `width:${Math.round(((i + 1) / steps.length) * 100)}%` })) : null,
+      body, el('div', { class: 'cook-bottom' }, tog, el('div', { class: 'row' }, prev, next)));
+  };
+  draw();
+  document.body.append(view);
+  document.addEventListener('keydown', keys);
+  holdScreen(true);
 }
 
 // ---------- bins ----------
@@ -4203,6 +4511,8 @@ function handleLaunchParams() {
     return;
   }
   if (hasShared) {
+    const sharedLink = (`${q.get('url') || ''} ${q.get('text') || ''}`.match(/https?:\/\/\S+/) || [])[0];
+    if (sharedLink && looksLikeRecipe(sharedLink)) { goLife('meals'); showMealsTab('recipes'); openRecipeLink(sharedLink, paired()); return; }
     const shared = parseShared({ title: q.get('title') || '', text: q.get('text') || '', url: q.get('url') || '' });
     goTab('life');
     $('del-item').value = shared.item || '';
@@ -6076,7 +6386,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v75';
+const APP_VERSION = 'evergreen-v76';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {
