@@ -889,3 +889,13 @@ input[type=checkbox]:checked { animation: evg-pop .25s ease; }
 .cook-bottom { display: grid; gap: 10px; }
 .cook-tog { min-height: 44px; }
 .cook-nav { flex: 1; min-height: 60px; font-size: 20px; }
+/* packing */
+.pack-add { margin-bottom: 12px; }
+.pack-add .row select { flex: 1; min-height: 44px; }
+.pack-add .row button { width: auto; flex: 0 0 auto; padding: 0 22px; }
+.pack-item { margin: 0; flex: 1; min-width: 0; flex-wrap: wrap; }
+.pack-who { margin-left: 6px; font-size: 12px; padding: 2px 8px; }
+.pack-acts { display: flex; align-items: center; flex-shrink: 0; }
+.pack-rec { min-height: 36px; width: 40px; padding: 0; background: none; border: 0; font-size: 16px; opacity: .28; filter: grayscale(1); }
+.pack-rec.on { opacity: 1; filter: none; }
+.pack-group { margin-top: 6px; }

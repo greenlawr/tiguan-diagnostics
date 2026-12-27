@@ -33,11 +33,14 @@ const COLOURS = {
   gift: ['#ff9ad0', '#d63384'],
   wifi: ['#7fd7ff', '#1b7fd1'],
   meal: ['#ffd36b', '#e0831a'],
+  luggage: ['#c9a2ff', '#7a3fd6'],
   alert: ['#ff9a7a', '#d8342b'],
 };
 
 // Symbols drawn on a 48×48 grid. `D` is replaced with the tile's dark colour.
 const GLYPHS = {
+  luggage: `<rect x="12" y="17" width="24" height="20" rx="4" fill="#fff"/><path d="M19 17v-4a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v4" fill="none" stroke="#fff" stroke-width="3"/>
+    <g fill="D" opacity=".55"><rect x="18" y="20" width="2.6" height="14" rx="1.3"/><rect x="27.4" y="20" width="2.6" height="14" rx="1.3"/></g><circle cx="17" cy="39" r="1.8" fill="#fff"/><circle cx="31" cy="39" r="1.8" fill="#fff"/>`,
   bin: `<rect x="13" y="16" width="22" height="22" rx="3" fill="#fff"/><rect x="11" y="12" width="26" height="4.5" rx="2" fill="#fff"/><rect x="20" y="9" width="8" height="4" rx="1.5" fill="#fff"/>
     <g fill="D" opacity=".55"><rect x="18" y="20" width="2.6" height="14" rx="1.3"/><rect x="22.7" y="20" width="2.6" height="14" rx="1.3"/><rect x="27.4" y="20" width="2.6" height="14" rx="1.3"/></g>`,
   paw: `<ellipse cx="24" cy="30" rx="8" ry="6.5" fill="#fff"/><ellipse cx="15" cy="22" rx="3.3" ry="4.2" fill="#fff"/><ellipse cx="33" cy="22" rx="3.3" ry="4.2" fill="#fff"/><ellipse cx="20" cy="15.5" rx="3.2" ry="4.2" fill="#fff"/><ellipse cx="28" cy="15.5" rx="3.2" ry="4.2" fill="#fff"/>`,
@@ -146,7 +149,7 @@ export const TILE_ICON = {
   'Calendar': 'calendar', 'Sharing': 'share', 'To-do list': 'tasks', 'Family': 'family', 'Travel': 'plane', 'Trains': 'train', 'Insurance': 'shield', 'Bills & suppliers': 'bolt',
 };
 export const SEC_ICON_NAME = {
-  recurring: 'calendar', meals: 'meal', bins: 'bin', pets: 'paw', birthdays: 'gift', wifi: 'wifi', deliveries: 'box', documents: 'doc', utilities: 'bolt', subscriptions: 'refresh',
+  recurring: 'calendar', packing: 'luggage', meals: 'meal', bins: 'bin', pets: 'paw', birthdays: 'gift', wifi: 'wifi', deliveries: 'box', documents: 'doc', utilities: 'bolt', subscriptions: 'refresh',
   tax: 'money', home: 'house', health: 'heart', loyalty: 'card', sharing: 'share', shopping: 'cart',
   bills: 'split', tasks: 'tasks', calendar: 'calendar', family: 'family', travel: 'plane', trains: 'train', insurance: 'shield', emergency: 'alert',
 };

@@ -30,6 +30,7 @@ import { BILL_TYPES, BILL_ICON, CAN_SWITCH, COMPARE_LINKS, contractNudge, priceC
 import { makeInboxKeys, newInboxId, unseal, inboxAddress } from './inbox.js';
 import { capFor, nextCap, tariffCost, compareTariffs, yearlyFromReadings, TYPICAL, REGIONS } from './energy.js';
 import { groupByAisle, aisleLabel } from './aisles.js';
+import { PACK_SETS, guessCat, newListItems, groupPack, packProgress } from './packing.js';
 import { RECIPE_TAGS, scaleIngredients, splitSteps, splitLines, minutesText, totalMinutes, lastPlanned, suggestRecipes, filterRecipes, looksLikeRecipe } from './recipes.js';
 import { BIN_COLOURS, nextBinDate, binDays, CARE_PRESETS, careNext, foodPlan, nextBirthdayDate, giftTotals, weekDates, splitIngredients, shoppingFromMeals, mealLibrary, budgetStatus, wifiQrText, returnByDate, warrantyFrom, buildNudges } from './extras.js';
 import { FREQS, CATEGORIES, KINDS, MONTHS_SHORT, skipMonths, savingsTips, nextDueDate, billStats, planAmount, yearlyCost, monthlyCost, forecastMonths, dueSoon, combinedOutgoings, stepDate } from './recurring.js';
@@ -256,7 +257,7 @@ const LIFE_GROUPS = [
   ['Today', ['calendar', 'shopping', 'meals', 'tasks', 'deliveries', 'trains']],
   ['In an emergency', ['emergency']],
   ['Home', ['bins', 'utilities', 'insurance', 'home', 'wifi']],
-  ['Family', ['family', 'pets', 'birthdays', 'health', 'travel']],
+  ['Family', ['family', 'pets', 'birthdays', 'health', 'travel', 'packing']],
   ['Money', ['recurring', 'tax', 'subscriptions', 'bills']],
   ['Wallet', ['documents', 'loyalty']],
 ];
@@ -330,6 +331,7 @@ function sectionSummary(name) {
       case 'tax': { const m = moneyOverview(store.load(SUBS_KEY, []), utilities(), policies()); return m.monthly ? `${money(m.monthly)} a month out` : 'Outgoings & tax dates'; }
       case 'recurring': { const b = sharedItems('rbill'); if (!b.length) return 'Track & forecast your bills'; const c = combinedOutgoings(b, { subs: store.load(SUBS_KEY, []), utils: utilities(), policies: policies() }, today); return `${plural(b.length, 'bill')} · ~${money(c.monthly)}/mo`; }
       case 'meals': { const w = weekDates(today); const n = sharedItems('meal').filter((m) => w.includes(m.date)).length; const rc = sharedItems('recipe').length; return [n ? `${n} of 7 dinners planned` : 'Plan the week', rc ? plural(rc, 'recipe') : ''].filter(Boolean).join(' · '); }
+      case 'packing': { const l = packLists().filter((x) => (packListDate(x) || '9') >= today).sort((a, b) => ((packListDate(a) || '9') < (packListDate(b) || '9') ? -1 : 1))[0]; if (!l) return packLists().length ? plural(packLists().length, 'list') : 'Lists with every-trip items'; const pr = packProgress(packItemsOf(l.id)); return `${l.title}: ${pr.left ? pr.left + ' to pack' : 'all packed ✓'}`; }
       case 'bins': { const d = binDays(sharedItems('bin'), today, 1)[0]; return d ? `${d.date === today ? 'Today' : dayLabel(d.date)}: ${d.bins.map((b) => b.name).join(', ')}` : 'Add your bins'; }
       case 'pets': { const p = sharedItems('pet'); return p.length ? p.map((x) => x.name).join(', ') : 'Vet, flea & food reminders'; }
       case 'birthdays': { const n = birthdayPeople(today)[0]; return n ? `${n.name} ${n.nb.days === 0 ? 'today 🎂' : 'in ' + plural(n.nb.days, 'day')}` : 'Birthdays & gift ideas'; }
@@ -2165,7 +2167,7 @@ function utilityBrief(u) {
 
 // Subscriptions
 // ===== household extras: meals, bins, pets, birthdays, guest Wi-Fi, budgets, nudges =====
-const GO_SECTIONS = new Set(['trains', 'bins', 'pets', 'birthdays', 'meals', 'home', 'recurring', 'wifi', 'shopping', 'calendar']);
+const GO_SECTIONS = new Set(['packing', 'trains', 'bins', 'pets', 'birthdays', 'meals', 'home', 'recurring', 'wifi', 'shopping', 'calendar']);
 const xShort = (iso) => fmtDate(iso).replace(/ \d{4}$/, '');
 const xWhen = (iso, today) => { const d = daysBetween(today, iso); return d === 0 ? 'today' : d === 1 ? 'tomorrow' : d < 0 ? `${-d} day${d === -1 ? '' : 's'} ago` : `in ${d} days`; };
 const xField = (label, input) => el('label', { class: 'field' }, label, input);
@@ -2185,6 +2187,7 @@ function renderExtras() {
   try { renderPets(); } catch (e) { console.warn(e); }
   try { renderBirthdays(); } catch (e) { console.warn(e); }
   try { renderWifi(); } catch (e) { console.warn(e); }
+  try { renderPacking(); } catch (e) { console.warn(e); }
 }
 
 // ---------- Home reminders from the extras ----------
@@ -2199,6 +2202,12 @@ function extraHomeReminders(today) {
     if (f && daysBetween(today, f.reorder) <= 3) item(`Reorder ${p.name}'s food`, `Pets · runs out ${xShort(f.runsOut)}`, f.reorder < today ? today : f.reorder, () => goLife('pets'));
   }
   for (const b of birthdayPeople(today)) if (b.nb.days <= 14 && !b.fromFamily) item(`🎂 ${b.name}${b.nb.turning ? ` (${b.nb.turning})` : ''}`, `Birthday${b.ideas ? ` · ${b.bought ? 'present sorted ✓' : b.ideas + ' gift idea' + (b.ideas === 1 ? '' : 's')}` : ''}`, b.nb.date, () => goLife('birthdays'), b.nb.days <= 3 ? 'urgent' : 'soon');
+  for (const l of packLists()) {
+    const d = packListDate(l);
+    if (!d || daysBetween(today, d) < 0 || daysBetween(today, d) > 3) continue;
+    const pr = packProgress(packItemsOf(l.id));
+    if (pr.left) item(`🧳 ${pr.left} left to pack — ${l.title}`, 'Packing list', d, () => { goLife('packing'); openPackList(l.id); }, daysBetween(today, d) <= 1 ? 'urgent' : 'soon');
+  }
   for (const it of store.load(INV_KEY, [])) if (it.returnBy && daysBetween(today, it.returnBy) >= 0 && daysBetween(today, it.returnBy) <= 7) item(`Return by — ${it.name}`, it.shop || 'Receipts', it.returnBy, () => goLife('home'));
   return out;
 }
@@ -2606,6 +2615,203 @@ function openCookMode(id, serves) {
   document.body.append(view);
   document.addEventListener('keydown', keys);
   holdScreen(true);
+}
+
+// ---------- packing lists ----------
+// Each item is its own shared record, so you can both pack at the same time without
+// overwriting each other's ticks. "Every trip" items live in a base list that's
+// copied into each new list.
+const xPlural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const packLists = () => sharedItems('packlist');
+const packItemsOf = (listId) => sharedItems('packitem').filter((i) => i.listId === listId);
+const packBase = () => sharedItems('packbase');
+const packWhoNames = () => [...new Set([myName(), partnerName(), ...children().map((c) => c.name)].filter((n) => n && n !== 'Me' && n !== 'Partner'))];
+function packListDate(l) { const t = l.tripId ? trips().find((x) => x.id === l.tripId) : null; return t?.start || l.start || ''; }
+function whoSelect(value = '') {
+  const s = el('select', { 'aria-label': 'Whose' }, new Option('Everyone', ''), ...packWhoNames().map((n) => new Option(n, n)));
+  s.value = value; return s;
+}
+function renderPacking() {
+  const out = $('pack-lists');
+  if (!out) return;
+  const today = todayISO();
+  const lists = packLists().sort((a, b) => {
+    const da = packListDate(a), db = packListDate(b);
+    const pa = da && da < today, pb = db && db < today;
+    return pa !== pb ? (pa ? 1 : -1) : (da || '9') < (db || '9') ? -1 : 1;
+  });
+  const base = packBase();
+  $('pack-base-count') && ($('pack-base-count').textContent = base.length ? `${xPlural(base.length, 'item')} added to every new list` : 'None yet — tap 🔁 next to any item to add it to every new list');
+  out.replaceChildren();
+  if (!lists.length) { out.append(el('p', { class: 'muted small', text: 'No packing lists yet.' })); return; }
+  for (const l of lists) {
+    const pr = packProgress(packItemsOf(l.id));
+    const d = packListDate(l);
+    const card = el('button', { type: 'button', class: 'card trip-card' },
+      el('div', { class: 'line' }, el('div', {}, el('div', { class: 'name', text: `🧳 ${l.title}` }), el('div', { class: 'sub', text: [d ? xShort(d) + (d >= today ? ` · ${xWhen(d, today)}` : '') : '', pr.total ? `${pr.packed} of ${pr.total} packed` : 'Empty'].filter(Boolean).join(' · ') })),
+        pr.total && !pr.left ? el('span', { class: 'tag ok', text: 'All packed ✓' }) : null),
+      pr.total ? el('div', { class: 'budget-track' }, el('div', { class: 'budget-fill', style: `width:${pr.pct}%` })) : null);
+    card.addEventListener('click', () => openPackList(l.id));
+    out.append(card);
+  }
+}
+$('btn-pack-new')?.addEventListener('click', () => openNewPackList());
+$('btn-pack-base')?.addEventListener('click', () => openPackBase());
+$('btn-pack-base')?.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPackBase(); } });
+
+function openNewPackList(tripId = '') {
+  const today = todayISO();
+  const upcoming = trips().filter((t) => !t.end || t.end >= today).sort((a, b) => ((a.start || '9') < (b.start || '9') ? -1 : 1));
+  const trip = el('select', {}, new Option('Not linked to a trip', ''), ...upcoming.map((t) => new Option(`${tripFlag(t)} ${t.title || 'Trip'}${t.start ? ' · ' + xShort(t.start) : ''}`, t.id)));
+  trip.value = tripId;
+  const title = xInput('text', tripId ? trips().find((t) => t.id === tripId)?.title || '' : '', 'e.g. Cornwall half-term');
+  trip.addEventListener('change', () => { if (!title.value.trim() || upcoming.some((t) => t.title === title.value)) title.value = upcoming.find((t) => t.id === trip.value)?.title || title.value; });
+  const sets = new Set();
+  const t0 = upcoming.find((t) => t.id === tripId);
+  if (t0 && (t0.destinations || []).some((d) => d.iso && d.iso !== 'GB')) sets.add('abroad');
+  const chips = el('div', { class: 'chips' }, ...Object.entries(PACK_SETS).map(([k, v]) => {
+    const c = el('button', { type: 'button', class: 'chip' + (sets.has(k) ? ' active' : ''), text: v.label, 'aria-pressed': String(sets.has(k)) });
+    c.addEventListener('click', () => { if (sets.has(k)) sets.delete(k); else sets.add(k); c.classList.toggle('active', sets.has(k)); c.setAttribute('aria-pressed', String(sets.has(k))); });
+    return c;
+  }));
+  const n = packBase().length;
+  openSheet(el('h2', { text: 'New packing list' }), xField('Name', title), xField('Trip', trip),
+    el('p', { class: 'small', text: n ? `🔁 Your ${xPlural(n, 'every-trip item')} will be added automatically.` : '🔁 Tip: tap 🔁 next to an item to have it added to every new list from then on.' }),
+    el('div', { class: 'field-label', text: 'Add suggestions for (optional)' }), chips,
+    xButtons(() => {
+      if (!title.value.trim()) return toast('Give the list a name.');
+      const id = sharedAdd('packlist', { title: title.value.trim(), tripId: trip.value, created: today, by: myName() });
+      for (const it of newListItems(packBase(), [...sets])) sharedAdd('packitem', { listId: id, ...it, packed: false });
+      closeSheet(); scheduleSync(); renderPacking(); renderTravel(); haptic();
+      openPackList(id);
+    }, 'Create list'));
+}
+
+function setRecurring(item, on) {
+  if (on) {
+    const baseId = sharedAdd('packbase', { text: item.text, cat: item.cat, who: item.who || '' });
+    sharedUpdate(item.id, { baseId });
+    toast(`🔁 ${item.text} will be added to every new list`);
+  } else {
+    if (item.baseId) { sharedRemove(item.baseId); for (const x of sharedItems('packitem').filter((p) => p.baseId === item.baseId)) sharedUpdate(x.id, { baseId: '' }); }
+    toast(`${item.text} won't be added to new lists`);
+  }
+  scheduleSync();
+}
+
+let packHidePacked = false, packWho = '';
+function doneBtn() { const d = el('button', { class: 'primary', type: 'button', text: 'Done', style: 'margin-top:14px' }); d.addEventListener('click', () => { closeSheet(); renderPacking(); }); return d; }
+function openPackList(id) {
+  const list = packLists().find((l) => l.id === id);
+  if (!list) return;
+  const box = el('div');
+  const baseIds = () => new Set(packBase().map((b) => b.id));
+  const text = xInput('text', '', 'Add an item, e.g. Phone charger', { autocomplete: 'off', enterkeyhint: 'done' });
+  const who = whoSelect('');
+  const rec = el('input', { type: 'checkbox' });
+  const add = el('button', { class: 'primary', type: 'button', text: 'Add' });
+  const doAdd = () => {
+    const t = text.value.trim();
+    if (!t) return;
+    const exists = packItemsOf(id).find((i) => i.text.trim().toLowerCase() === t.toLowerCase() && (i.who || '') === who.value);
+    if (exists) { toast('Already on the list'); text.value = ''; return; }
+    const item = { listId: id, text: t, cat: guessCat(t), who: who.value, packed: false };
+    const iid = sharedAdd('packitem', item);
+    if (rec.checked) setRecurring({ ...item, id: iid }, true);
+    rec.checked = false;
+    text.value = ''; text.focus();
+    scheduleSync(); draw(); renderPacking(); haptic();
+  };
+  add.addEventListener('click', doAdd);
+  text.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } });
+  const draw = () => {
+    const all = packItemsOf(id);
+    const pr = packProgress(all);
+    const bset = baseIds();
+    const names = [...new Set(all.map((i) => i.who).filter(Boolean))];
+    if (packWho && !names.includes(packWho)) packWho = '';
+    const shown = all.filter((i) => (!packWho || i.who === packWho || !i.who) && (!packHidePacked || !i.packed));
+    const filt = el('div', { class: 'chips' });
+    if (names.length) for (const n of ['', ...names]) {
+      const c = el('button', { type: 'button', class: 'chip' + (packWho === n ? ' active' : ''), text: n || 'Everyone', 'aria-pressed': String(packWho === n) });
+      c.addEventListener('click', () => { packWho = n; draw(); });
+      filt.append(c);
+    }
+    const hide = el('button', { type: 'button', class: 'chip' + (packHidePacked ? ' active' : ''), text: 'Hide packed', 'aria-pressed': String(packHidePacked) });
+    hide.addEventListener('click', () => { packHidePacked = !packHidePacked; draw(); });
+    filt.append(hide);
+    const groups = groupPack(shown).map((g) => el('div', { class: 'pack-group' }, el('h3', { class: 'home-h', text: `${g.cat} · ${g.items.filter((i) => i.packed).length}/${g.items.length}` }),
+      el('ul', { class: 'list compact' }, ...g.items.map((it) => {
+        const cb = el('input', { type: 'checkbox', 'aria-label': `Packed ${it.text}` }); cb.checked = !!it.packed;
+        cb.addEventListener('change', () => { sharedUpdate(it.id, { packed: cb.checked }); scheduleSync(); haptic(); draw(); renderPacking(); });
+        const isRec = !!(it.baseId && bset.has(it.baseId));
+        const r = el('button', { type: 'button', class: 'pack-rec' + (isRec ? ' on' : ''), text: '🔁', title: isRec ? 'Added to every new list — tap to stop' : 'Add to every new list', 'aria-label': `${it.text}: add to every new list`, 'aria-pressed': String(isRec) });
+        r.addEventListener('click', () => { setRecurring(it, !isRec); draw(); renderPacking(); });
+        const del = el('button', { class: 'del', type: 'button', text: '✕', 'aria-label': `Remove ${it.text}` });
+        del.addEventListener('click', () => { sharedRemove(it.id); scheduleSync(); draw(); renderPacking(); });
+        return el('li', {}, el('div', { class: 'line' }, el('label', { class: 'check pack-item' + (it.packed ? ' done' : '') }, cb, el('span', { text: ' ' + it.text }), it.who ? el('span', { class: 'chip pack-who', text: it.who }) : null), el('span', { class: 'pack-acts' }, r, del)));
+      }))));
+    const unpack = el('button', { type: 'button', text: '↩️ Untick everything (for the trip home)' });
+    unpack.disabled = !pr.packed;
+    unpack.addEventListener('click', () => { if (!confirm('Untick every item?')) return; for (const i of all.filter((x) => x.packed)) sharedUpdate(i.id, { packed: false }); scheduleSync(); draw(); renderPacking(); });
+    const extras = el('button', { type: 'button', text: '➕ Add suggestions' });
+    extras.addEventListener('click', () => openPackExtras(id, () => { draw(); renderPacking(); }));
+    const rename = el('button', { class: 'link', type: 'button', text: 'Rename' });
+    rename.addEventListener('click', () => { const n = prompt('List name', list.title); if (n && n.trim()) { sharedUpdate(id, { title: n.trim() }); list.title = n.trim(); scheduleSync(); draw(); renderPacking(); } });
+    const delList = el('button', { class: 'link danger', type: 'button', text: 'Delete list' });
+    delList.addEventListener('click', () => { if (!confirm(`Delete “${list.title}”? Your every-trip items are kept.`)) return; for (const i of packItemsOf(id)) sharedRemove(i.id); sharedRemove(id); scheduleSync(); closeSheet(); renderPacking(); renderTravel(); toast('List deleted'); });
+    box.replaceChildren(
+      el('h2', { text: `🧳 ${list.title}`, style: 'margin-bottom:4px' }),
+      el('div', { class: 'line small' }, el('span', { text: pr.total ? (pr.left ? `${pr.packed} of ${pr.total} packed · ${pr.left} to go` : `All ${pr.total} packed 🎉`) : 'Nothing on the list yet' }), el('strong', { text: pr.total ? pr.pct + '%' : '' })),
+      el('div', { class: 'budget-track', style: 'margin:6px 0 12px' }, el('div', { class: 'budget-fill', style: `width:${pr.pct}%` })),
+      el('div', { class: 'pack-add' }, text, el('div', { class: 'row', style: 'align-items:center' }, who, add), el('label', { class: 'check small', style: 'margin:6px 0 0' }, rec, ' 🔁 Add to every new list too')),
+      filt,
+      ...(groups.length ? groups : [el('p', { class: 'muted small', text: all.length ? 'Everything here is packed.' : 'Add your first item above.' })]),
+      el('div', { class: 'row', style: 'margin-top:12px' }, extras, unpack),
+      el('div', { class: 'line', style: 'margin-top:8px' }, rename, delList), doneBtn());
+  };
+  draw();
+  openSheet(box);
+}
+
+function openPackExtras(id, after) {
+  const have = new Set(packItemsOf(id).map((i) => i.text.trim().toLowerCase()));
+  const chips = el('div', { class: 'chips' }, ...Object.entries(PACK_SETS).map(([k, v]) => {
+    const c = el('button', { type: 'button', class: 'chip', text: v.label });
+    c.addEventListener('click', () => {
+      let n = 0;
+      for (const t of v.items) if (!have.has(t.toLowerCase())) { have.add(t.toLowerCase()); sharedAdd('packitem', { listId: id, text: t, cat: guessCat(t), who: '', packed: false }); n++; }
+      scheduleSync(); toast(n ? `Added ${xPlural(n, 'item')}` : 'Already got all of those');
+      c.classList.add('active'); c.disabled = true;
+    });
+    return c;
+  }));
+  const done = el('button', { class: 'primary', type: 'button', text: 'Done' });
+  done.addEventListener('click', () => { openPackList(id); after?.(); });
+  openSheet(el('h2', { text: 'Add suggestions' }), el('p', { class: 'muted small', text: 'Tap a type of trip to add its usual items. You can remove any you don\'t need.' }), chips, el('div', { class: 'row', style: 'margin-top:14px' }, done));
+}
+
+function openPackBase() {
+  const box = el('div');
+  const text = xInput('text', '', 'e.g. Phone charger', { autocomplete: 'off', enterkeyhint: 'done' });
+  const who = whoSelect('');
+  const add = el('button', { class: 'primary', type: 'button', text: 'Add' });
+  const doAdd = () => { const t = text.value.trim(); if (!t) return; if (packBase().some((b) => b.text.toLowerCase() === t.toLowerCase() && (b.who || '') === who.value)) { toast('Already there'); return; } sharedAdd('packbase', { text: t, cat: guessCat(t), who: who.value }); text.value = ''; text.focus(); scheduleSync(); draw(); renderPacking(); };
+  add.addEventListener('click', doAdd);
+  text.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } });
+  const draw = () => {
+    const groups = groupPack(packBase()).map((g) => el('div', {}, el('h3', { class: 'home-h', text: g.cat }), el('ul', { class: 'list compact' }, ...g.items.map((b) => {
+      const del = el('button', { class: 'del', type: 'button', text: '✕', 'aria-label': `Stop adding ${b.text}` });
+      del.addEventListener('click', () => { sharedRemove(b.id); for (const x of sharedItems('packitem').filter((p) => p.baseId === b.id)) sharedUpdate(x.id, { baseId: '' }); scheduleSync(); draw(); renderPacking(); });
+      return el('li', {}, el('div', { class: 'line' }, el('span', {}, b.text, b.who ? el('span', { class: 'chip pack-who', text: b.who }) : null), del));
+    }))));
+    box.replaceChildren(el('h2', { text: '🔁 Every-trip items' }),
+      el('p', { class: 'muted small', text: 'These go into every new packing list automatically. Changing them doesn\'t touch lists you\'ve already made.' }),
+      el('div', { class: 'pack-add' }, text, el('div', { class: 'row', style: 'align-items:center' }, who, add)),
+      ...(groups.length ? groups : [el('p', { class: 'muted small', text: 'Nothing yet.' })]), doneBtn());
+  };
+  draw();
+  openSheet(box);
 }
 
 // ---------- bins ----------
@@ -4903,6 +5109,13 @@ function openTrip(id) {
     nodes.push(el('h3', { class: 'sheet-h', text: 'Before you go' }), list,
       el('p', { class: 'muted small', text: 'Guidance only — always check GOV.UK travel advice for your destination before you travel.' }));
   }
+  {
+    const pl = packLists().find((l) => l.tripId === t.id);
+    const pr = pl ? packProgress(packItemsOf(pl.id)) : null;
+    const pb = el('button', { type: 'button', text: pl ? `🧳 Packing list · ${pr.packed} of ${pr.total} packed` : '🧳 Start a packing list' });
+    pb.addEventListener('click', () => (pl ? openPackList(pl.id) : openNewPackList(t.id)));
+    nodes.push(pb);
+  }
   nodes.push(tripExtras(t));
   nodes.push(el('h3', { class: 'sheet-h', text: 'Bookings' }));
   const tl = timeline(t);
@@ -6386,7 +6599,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v76';
+const APP_VERSION = 'evergreen-v77';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {
