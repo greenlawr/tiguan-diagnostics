@@ -30,7 +30,7 @@ import { BILL_TYPES, BILL_ICON, CAN_SWITCH, COMPARE_LINKS, contractNudge, priceC
 import { makeInboxKeys, newInboxId, unseal, inboxAddress } from './inbox.js';
 import { capFor, nextCap, tariffCost, compareTariffs, yearlyFromReadings, TYPICAL, REGIONS } from './energy.js';
 import { groupByAisle, aisleLabel } from './aisles.js';
-import { FREQS, CATEGORIES, nextDueDate, billStats, planAmount, yearlyCost, monthlyCost, forecastMonths, dueSoon, combinedOutgoings, stepDate } from './recurring.js';
+import { FREQS, CATEGORIES, KINDS, MONTHS_SHORT, skipMonths, savingsTips, nextDueDate, billStats, planAmount, yearlyCost, monthlyCost, forecastMonths, dueSoon, combinedOutgoings, stepDate } from './recurring.js';
 import { uploadSharedFile, downloadSharedFile, deleteSharedFile, savePrivateFile, loadPrivateFile, deletePrivateFile, exportPrivateFiles, importPrivateFiles, checkFileSize } from './files.js';
 
 const haptic = (ms = 12) => { try { navigator.vibrate?.(ms); } catch { /* unsupported */ } };
@@ -2197,6 +2197,14 @@ function renderRecurring() {
     const catList = el('ul', { class: 'list compact' }, ...cats.map(([c, v]) => el('li', {}, el('div', { class: 'line' }, el('span', { text: c }), el('span', { class: 'muted', text: `${money(Math.round(v))}/mo · ${money(Math.round(v * 12))}/yr` })))));
     const det = el('details', { class: 'inner' }, el('summary', { text: 'By category' }), catList);
     sum.append(det);
+    const { tips, streamYear, potential } = savingsTips(bills, today);
+    if (streamYear) sum.append(el('p', { class: 'muted small', text: `Streaming: ${money(Math.round(streamYear))} a year (${money(Math.round(streamYear / 12))} a month).` }));
+    if (tips.length) {
+      sum.append(el('h3', { class: 'home-h', text: `Ways to save${potential >= 20 ? ` · up to ~${money(Math.round(potential))}/yr` : ''}` }));
+      const ul = el('ul', { class: 'list compact' });
+      for (const t of tips.slice(0, 6)) ul.append(el('li', {}, el('div', { class: 'name' }, el('span', { class: 'tag ' + (t.level === 'urgent' ? 'urgent' : t.level === 'soon' ? 'soon' : 'minor'), text: t.level === 'urgent' ? 'Act now' : t.level === 'soon' ? 'Soon' : 'Idea' }), ' ', t.title), el('div', { class: 'sub', text: t.text })));
+      sum.append(ul, el('p', { class: 'muted small', text: 'Savings are rough estimates to help you prioritise.' }));
+    }
     const soon = dueSoon(bills, today, 30);
     if (soon.length) sum.append(el('h3', { class: 'home-h', text: 'Due in the next 30 days' }), el('ul', { class: 'list compact' }, ...soon.map((x) => el('li', {}, el('div', { class: 'line' }, el('span', { text: `${fmtDate(x.date).replace(/ \d{4}$/, '')} · ${x.bill.name}` }), el('strong', { text: money(x.amount) }))))));
     const n = combined.rows.filter((r) => r.source !== 'recurring').length;
@@ -2222,14 +2230,15 @@ function rbRow(b, today) {
   const due = nextDueDate(b, today);
   const amt = planAmount(b, today);
   const freq = FREQS[b.freq] || FREQS.monthly;
-  const bits = [freq.label, due ? `next ${fmtDate(due).replace(/ \d{4}$/, '')}` : '', b.freq === 'annual' || b.freq === 'quarterly' ? `≈ ${money(monthlyCost(b, today))}/mo` : `${money(yearlyCost(b, today))}/yr`].filter(Boolean);
+  const skip = skipMonths(b);
+  const bits = [b.provider || '', skip.length ? `${freq.label.toLowerCase() === 'monthly' ? 'Monthly' : freq.label}, not ${skip.map((m) => MONTHS_SHORT[m - 1]).join('/')}` : freq.label, b.endDate ? `${(KINDS[b.kind]?.end || 'ends').replace(/ ends$/, '')} ends ${fmtDate(b.endDate)}` : '', due ? `next ${fmtDate(due).replace(/ \d{4}$/, '')}` : '', b.freq === 'annual' || b.freq === 'quarterly' ? `≈ ${money(monthlyCost(b, today))}/mo` : `${money(yearlyCost(b, today))}/yr`].filter(Boolean);
   const statLine = st.count ? [st.count > 1 ? `usually ${money(st.avg)}` : '', st.count > 1 && st.min !== st.max ? `range ${money(st.min)}–${money(st.max)}` : '', st.last12 ? `${money(st.last12)} paid in the last year` : ''].filter(Boolean).join(' · ') : 'No payments logged yet — tap ✓ Paid when it goes out';
   const trend = st.trend != null && Math.abs(st.trend) >= 3 ? el('span', { class: 'tag ' + (st.trend > 0 ? 'soon' : 'ok'), text: `${st.trend > 0 ? '↑' : '↓'} ${Math.abs(st.trend)}%` }) : null;
   const paid = el('button', { class: 'rb-paid', type: 'button', text: '✓ Paid' });
   paid.addEventListener('click', (e) => { e.stopPropagation(); openRbPayment(b); });
   const li = el('li', { class: 'tappable' },
     el('div', { class: 'line' },
-      el('div', { style: 'min-width:0' }, el('div', { class: 'name', text: b.name }), el('div', { class: 'sub', text: bits.join(' · ') }), el('div', { class: 'sub muted', text: statLine })),
+      el('div', { style: 'min-width:0' }, el('div', { class: 'name', text: `${KINDS[b.kind]?.icon || ''} ${b.name}`.trim() }), el('div', { class: 'sub', text: bits.join(' · ') }), el('div', { class: 'sub muted', text: statLine })),
       el('div', { class: 'rb-right' }, el('strong', { text: money(amt) }), trend, paid)));
   li.addEventListener('click', () => openRbEditor(b));
   return li;
@@ -2250,7 +2259,7 @@ function openRbPayment(b) {
     // Move "next due" on if this payment covers it (paid up to 10 days early or late).
     let next = cur.next;
     const covered = nextDueDate(cur, isoAddDays(date.value, -10));
-    if (covered && covered <= isoAddDays(date.value, 10)) next = stepDate(covered, cur.freq);
+    if (covered && covered <= isoAddDays(date.value, 10)) next = stepDate(covered, cur.freq, skipMonths(cur));
     const prevAmt = planAmount(cur, today);
     sharedUpdate(b.id, { payments, next });
     scheduleSync();
@@ -2271,28 +2280,71 @@ function openRbPayment(b) {
     el('div', { class: 'row' }, cancel, save),
     histList ? el('h3', { class: 'home-h', text: 'Recent payments' }) : null, histList);
 }
-function openRbEditor(existing) {
-  const b = existing || { category: 'Home', freq: 'monthly' };
-  const name = el('input', { type: 'text', value: b.name || '', placeholder: 'e.g. Council tax' });
-  const cat = el('select', {}, ...CATEGORIES.map((c) => new Option(c, c, false, (b.category || 'Other') === c)));
+function openRbPicker() {
+  const grid = el('div', { class: 'rb-kinds' });
+  for (const [k, v] of Object.entries(KINDS)) {
+    const b = el('button', { type: 'button', class: 'rb-kind' }, el('span', { class: 'rb-kind-ico', text: v.icon }), el('span', { text: v.label }));
+    b.addEventListener('click', () => openRbEditor(null, k));
+    grid.append(b);
+  }
+  openSheet(el('h2', { text: 'What kind of bill?' }), grid);
+}
+function openRbEditor(existing, kindKey) {
+  const kind = existing ? existing.kind || 'other' : kindKey || 'other';
+  const K = KINDS[kind] || KINDS.other;
+  const b = existing || { kind, category: K.category, freq: K.freq, skip: K.skip ? [...K.skip] : [], name: K.services ? '' : kind === 'other' ? '' : K.label.replace(/ \(.*\)$/, '').replace(' / broadband', '') };
+  const name = el('input', { type: 'text', value: b.name || '', placeholder: K.services ? 'Pick below or type' : 'e.g. Council tax' });
+  let chips = null;
+  if (K.services) {
+    chips = el('div', { class: 'chips' });
+    const taken = new Set(sharedItems('rbill').filter((x) => x.id !== b.id).map((x) => (x.name || '').toLowerCase()));
+    for (const svc of K.services) {
+      const c = el('button', { type: 'button', class: 'chip' + ((b.name || '') === svc ? ' active' : ''), text: svc + (taken.has(svc.toLowerCase()) ? ' ✓' : '') });
+      if (taken.has(svc.toLowerCase())) c.disabled = true;
+      c.addEventListener('click', () => { name.value = svc; chips.querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x === c)); if (svc === 'TV Licence') { freq.value = 'annual'; syncFreq(); } });
+      chips.append(c);
+    }
+  }
+  const provider = el('input', { type: 'text', value: b.provider || '', placeholder: K.provider === 'Council' ? 'e.g. Dacorum' : '' });
+  const cat = el('select', {}, ...CATEGORIES.map((c) => new Option(c, c, false, (b.category || K.category) === c)));
   const amount = el('input', { type: 'number', inputmode: 'decimal', step: '0.01', value: b.amount ? String(b.amount) : '', placeholder: 'e.g. 210.50' });
-  const freq = el('select', {}, ...Object.entries(FREQS).map(([k, v]) => new Option(v.label, k, false, b.freq === k)));
+  const freqKey = b.freq === 'tenmonthly' ? 'monthly' : b.freq;
+  const freq = el('select', {}, ...Object.entries(FREQS).filter(([k]) => k !== 'tenmonthly').map(([k, v]) => new Option(v.label, k, false, freqKey === k)));
   const next = el('input', { type: 'date', value: b.next || '' });
+  const endDate = el('input', { type: 'date', value: b.endDate || '' });
+  const rate = el('input', { type: 'number', inputmode: 'decimal', step: '0.01', value: b.rate ? String(b.rate) : '', placeholder: 'e.g. 4.29' });
   const notes = el('input', { type: 'text', value: b.notes || '', placeholder: 'e.g. paid from joint account' });
+  // months with no payment (any monthly bill — council tax usually skips Feb & Mar)
+  const skipSet = new Set(skipMonths({ ...b, freq: b.freq === 'tenmonthly' ? 'tenmonthly' : 'monthly' }));
+  const months = el('div', { class: 'chips rb-months' });
+  MONTHS_SHORT.forEach((m, i) => {
+    const c = el('button', { type: 'button', class: 'chip' + (skipSet.has(i + 1) ? '' : ' active'), text: m, 'aria-pressed': String(!skipSet.has(i + 1)) });
+    c.addEventListener('click', () => { if (skipSet.has(i + 1)) skipSet.delete(i + 1); else if (skipSet.size < 11) skipSet.add(i + 1); c.classList.toggle('active', !skipSet.has(i + 1)); c.setAttribute('aria-pressed', String(!skipSet.has(i + 1))); monthsHint.textContent = monthsText(); });
+    months.append(c);
+  });
+  const monthsText = () => skipSet.size ? `${12 - skipSet.size} payments a year — none in ${[...skipSet].sort((a, c) => a - c).map((m) => MONTHS_SHORT[m - 1]).join(', ')}.` : 'Paid every month. Tap a month to switch it off.';
+  const monthsHint = el('p', { class: 'muted small', text: monthsText() });
+  const monthsBox = el('div', {}, el('div', { class: 'field-label', text: 'Months it\'s paid' }), months, monthsHint);
+  const syncFreq = () => { monthsBox.hidden = freq.value !== 'monthly'; };
+  freq.addEventListener('change', syncFreq); syncFreq();
   const save = el('button', { class: 'primary', text: existing ? 'Save' : 'Add bill' });
   const cancel = el('button', { text: 'Cancel' });
   cancel.addEventListener('click', closeSheet);
   save.addEventListener('click', () => {
-    const data = { name: name.value.trim(), category: cat.value, amount: Number(amount.value) || 0, freq: freq.value, next: next.value, notes: notes.value.trim() };
-    if (!data.name) return toast('Give the bill a name.');
+    const data = { kind, name: name.value.trim(), provider: provider.value.trim(), category: cat.value, amount: Number(amount.value) || 0, freq: freq.value, skip: freq.value === 'monthly' ? [...skipSet].sort((a, c) => a - c) : [], next: next.value, endDate: K.end ? endDate.value : '', rate: K.rate ? Number(rate.value) || 0 : 0, notes: notes.value.trim() };
+    if (!data.name) return toast(K.services ? 'Pick a service or type its name.' : 'Give the bill a name.');
     if (existing) sharedUpdate(existing.id, data); else sharedAdd('rbill', { ...data, payments: [], by: myName() });
     scheduleSync(); closeSheet(); renderRecurring(); haptic();
     toast(existing ? 'Saved ✓' : 'Bill added ✓ — tap ✓ Paid each time it goes out');
   });
-  const nodes = [el('h2', { text: existing ? b.name : 'New recurring bill' }),
-    el('label', { class: 'field' }, 'Name', name),
-    el('div', { class: 'grid2' }, el('label', { class: 'field' }, 'Category', cat), el('label', { class: 'field' }, 'How often', freq)),
-    el('div', { class: 'grid2' }, el('label', { class: 'field' }, 'Usual amount (£)', amount), el('label', { class: 'field' }, 'Next payment', next)),
+  const nodes = [el('h2', { text: existing ? `${K.icon} ${b.name}` : `${K.icon} New: ${K.label.toLowerCase()}` }),
+    chips ? el('div', { class: 'field-label', text: 'Service' }) : null, chips,
+    el('label', { class: 'field' }, K.services ? 'Name' : 'Name', name),
+    K.provider ? el('label', { class: 'field' }, K.provider, provider) : null,
+    el('div', { class: 'grid2' }, el('label', { class: 'field' }, 'Amount each time (£)', amount), el('label', { class: 'field' }, 'How often', freq)),
+    monthsBox,
+    el('div', { class: 'grid2' }, el('label', { class: 'field' }, 'Next payment', next), el('label', { class: 'field' }, 'Category', cat)),
+    K.end || K.rate ? el('div', { class: 'grid2' }, K.end ? el('label', { class: 'field' }, K.end, endDate) : null, K.rate ? el('label', { class: 'field' }, 'Interest rate (%)', rate) : null) : null,
     el('label', { class: 'field' }, 'Notes', notes),
     el('div', { class: 'row' }, cancel, save)];
   if (existing) {
@@ -2314,7 +2366,7 @@ function openRbMonth(m, extrasMonthly) {
     extrasMonthly ? el('p', { class: 'muted small', text: `Plus about ${money(Math.round(extrasMonthly))} from Subscriptions, Bills & suppliers and Insurance.` }) : null,
     close);
 }
-$('btn-rb-add')?.addEventListener('click', () => openRbEditor(null));
+$('btn-rb-add')?.addEventListener('click', () => openRbPicker());
 function renderSubs() {
   const subs = store.load(SUBS_KEY, []);
   const t = subscriptionsTotal(subs);
@@ -5578,7 +5630,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v73';
+const APP_VERSION = 'evergreen-v74';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {

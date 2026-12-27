@@ -70,3 +70,40 @@ test('import lines become recurring bills', () => {
   assert.equal(r.recurring[1].freq, 'annual');
   assert.equal(freqFrom('quarterly'), 'quarterly');
 });
+
+import { skipMonths, paymentsPerYear, savingsTips } from '../js/recurring.js';
+test('any monthly bill can skip chosen months (council tax style)', () => {
+  const ct = { name: 'Council tax', amount: 200, freq: 'monthly', skip: [2, 3], next: '2027-01-01' };
+  assert.deepEqual(skipMonths(ct), [2, 3]);
+  assert.equal(paymentsPerYear(ct), 10);
+  assert.equal(yearlyCost(ct, '2026-12-27'), 2000);
+  const f = forecastMonths([ct], '2026-12-27', 12);
+  assert.deepEqual(f.map((m) => m.total), [0, 200, 0, 0, 200, 200, 200, 200, 200, 200, 200, 200]);
+  // a stored date in a skipped month moves to the next paid month
+  assert.equal(nextDueDate({ ...ct, next: '2027-02-15' }, '2027-01-20'), '2027-04-15');
+  assert.equal(stepDate('2027-01-31', 'monthly', [2, 3]), '2027-04-30');
+});
+
+test('savings tips: streaming overlap, insurance renewals, deals ending, price rises', () => {
+  const today = '2026-12-27';
+  const bills = [
+    { id: 1, kind: 'video', name: 'Netflix', amount: 12.99, freq: 'monthly', next: '2027-01-05' },
+    { id: 2, kind: 'video', name: 'Disney+', amount: 149.9, freq: 'annual', next: '2027-02-20' },
+    { id: 3, kind: 'video', name: 'NOW', amount: 9.99, freq: 'monthly', next: '2027-01-09' },
+    { id: 4, kind: 'music', name: 'Spotify', amount: 12.99, freq: 'monthly', next: '2027-01-26' },
+    { id: 5, kind: 'music', name: 'Apple Music', amount: 10.99, freq: 'monthly', next: '2027-01-02' },
+    { id: 6, kind: 'carins', name: 'Car insurance', provider: 'Admiral', amount: 640, freq: 'annual', next: '2027-01-20' },
+    { id: 7, kind: 'mortgage', name: 'Mortgage', amount: 1400, freq: 'monthly', next: '2027-01-01', endDate: '2026-06-01' },
+    { id: 8, kind: 'energy', name: 'Octopus', amount: 150, freq: 'monthly', next: '2027-01-10', payments: [{ date: '2026-10-10', amount: 120 }, { date: '2026-11-10', amount: 120 }, { date: '2026-12-10', amount: 150 }] },
+  ];
+  const { tips, streamYear } = savingsTips(bills, today);
+  const ids = tips.map((t) => t.id);
+  assert.ok(ids.includes('rotate') && ids.includes('music') && ids.includes('annual'));
+  assert.ok(ids.includes('ins-6') && ids.includes('end-7') && ids.includes('rise-8') && ids.includes('dates'));
+  assert.equal(tips[0].level, 'urgent');
+  assert.equal(streamYear, Math.round((12.99 * 12 + 149.9 + 9.99 * 12 + 12.99 * 12 + 10.99 * 12) * 100) / 100);
+  // rotating keeps the two dearest (Netflix £155.88, Disney+ £149.90) and halves NOW
+  assert.equal(tips.find((t) => t.id === 'rotate').saving, 59.94);
+  // nothing to say about a tidy set of bills
+  assert.equal(savingsTips([{ kind: 'water', name: 'Affinity', amount: 40, freq: 'monthly', next: '2027-01-05' }], today).tips.length, 0);
+});

@@ -821,3 +821,12 @@ input[type=checkbox]:checked { animation: evg-pop .25s ease; }
 .rb-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
 .rb-right strong { font-variant-numeric: tabular-nums; }
 .rb-paid { padding: 4px 10px; font-size: 13px; min-height: 0; }
+.rb-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.rb-kind { display: flex; align-items: center; gap: 8px; text-align: left; padding: 12px; min-height: 52px; }
+.rb-kind-ico { font-size: 20px; }
+.rb-months .chip { min-width: 44px; justify-content: center; }
+.field-label { font-size: 14px; color: var(--muted); margin: 10px 0 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips .chip { border: 1px solid var(--line); min-height: 36px; padding: 6px 12px; font-size: 14px; cursor: pointer; }
+.chips .chip.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.chips .chip:disabled { opacity: .5; cursor: default; }
