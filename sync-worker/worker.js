@@ -145,6 +145,19 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const url = new URL(request.url);
 
+    // Which optional services are switched on (yes/no only — never the values),
+    // so setup can be checked without a household code.
+    if (request.method === 'GET' && url.pathname.replace(/\/+$/, '') === '/health') {
+      const has = (...k) => k.every((n) => typeof env[n] === 'string' && env[n].trim().length > 0);
+      return json({ ok: true, keys: {
+        dvla: has('DVLA_API_KEY'),
+        mot: has('MOT_CLIENT_ID', 'MOT_CLIENT_SECRET', 'MOT_API_KEY', 'MOT_TOKEN_URL'),
+        rail: has('RAIL_API_KEY', 'RAIL_LDB_URL'),
+        companiesHouse: has('COMPANIES_HOUSE_KEY'),
+        googleCalendar: has('GOOGLE_SERVICE_ACCOUNT'),
+      } });
+    }
+
     // Calendar pass-through: phones can't fetch a Google/Outlook/iCloud calendar
     // feed directly (browsers block it), so this fetches it on their behalf.
     // Only for your own household, only calendar links, and nothing is stored.
