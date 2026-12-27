@@ -2,7 +2,9 @@
 // entries at once, so details can be added in bulk by pasting instead of typing
 // each form. One item per line: "type: field | field | field".
 
-const num = (s) => parseFloat(s) || 0;
+import { freqFrom } from './recurring.js';
+
+const num = (s) => parseFloat(String(s || '').replace(/[£,]/g, '')) || 0;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 function ymd(y, m, d) {
   if (y < 100) y += 2000;
@@ -41,7 +43,7 @@ const cycle = (c) => { const w = (c || '').toLowerCase(); return /year|annual|yr
 
 /** @returns grouped entries plus any lines that couldn't be understood. */
 export function parseImport(text) {
-  const r = { subscriptions: [], utilities: [], documents: [], deliveries: [], loyalty: [], checkups: [], maintenance: [], shopping: [], events: [], trips: [], bookings: [], vehicle: {}, errors: [] };
+  const r = { recurring: [], subscriptions: [], utilities: [], documents: [], deliveries: [], loyalty: [], checkups: [], maintenance: [], shopping: [], events: [], trips: [], bookings: [], vehicle: {}, errors: [] };
   const lines = (text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
   for (const line of lines) {
     const m = line.match(/^([a-z][a-z \-]*):\s*(.*)$/i);
@@ -49,6 +51,8 @@ export function parseImport(text) {
     const type = m[1].trim().toLowerCase();
     const p = m[2].split('|').map((s) => s.trim());
     switch (type) {
+      // recurring: name | category | amount | frequency | next date | notes
+      case 'recurring': case 'regular': case 'recurring bill': r.recurring.push({ name: p[0], category: p[1] || 'Other', amount: num(p[2]), freq: freqFrom(p[3]), next: iso(p[4]), notes: p[5] || '' }); break;
       case 'subscription': r.subscriptions.push({ name: p[0], cost: num(p[1]), cycle: cycle(p[2]), renewal: iso(p[3]) }); break;
       case 'utility': r.utilities.push({ type: p[0], provider: p[1] || '', cost: num(p[2]), renewal: iso(p[3]), tariff: p[4] || '', usage: p[5] || '' }); break;
       case 'document': r.documents.push({ label: p[0], category: p[1] || 'Other', expiry: iso(p[2]), note: p[3] || '' }); break;
@@ -82,7 +86,7 @@ export function parseImport(text) {
 /** Total number of items that would be added. */
 export function importCount(r) {
   return (
-    r.subscriptions.length + r.utilities.length + r.documents.length + r.deliveries.length +
+    (r.recurring || []).length + r.subscriptions.length + r.utilities.length + r.documents.length + r.deliveries.length +
     r.loyalty.length + r.checkups.length + r.maintenance.length + r.shopping.length +
     r.events.length + r.trips.length + r.bookings.length + Object.keys(r.vehicle).length
   );

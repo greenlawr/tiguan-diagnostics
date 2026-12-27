@@ -30,6 +30,7 @@ import { BILL_TYPES, BILL_ICON, CAN_SWITCH, COMPARE_LINKS, contractNudge, priceC
 import { makeInboxKeys, newInboxId, unseal, inboxAddress } from './inbox.js';
 import { capFor, nextCap, tariffCost, compareTariffs, yearlyFromReadings, TYPICAL, REGIONS } from './energy.js';
 import { groupByAisle, aisleLabel } from './aisles.js';
+import { FREQS, CATEGORIES, nextDueDate, billStats, planAmount, yearlyCost, monthlyCost, forecastMonths, dueSoon, combinedOutgoings, stepDate } from './recurring.js';
 import { uploadSharedFile, downloadSharedFile, deleteSharedFile, savePrivateFile, loadPrivateFile, deletePrivateFile, exportPrivateFiles, importPrivateFiles, checkFileSize } from './files.js';
 
 const haptic = (ms = 12) => { try { navigator.vibrate?.(ms); } catch { /* unsupported */ } };
@@ -254,7 +255,7 @@ const LIFE_GROUPS = [
   ['In an emergency', ['emergency']],
   ['Home', ['utilities', 'insurance', 'home']],
   ['Family', ['family', 'health', 'travel']],
-  ['Money', ['tax', 'subscriptions', 'bills']],
+  ['Money', ['recurring', 'tax', 'subscriptions', 'bills']],
   ['Wallet', ['documents', 'loyalty']],
 ];
 function initLifeNav() {
@@ -325,6 +326,7 @@ function sectionSummary(name) {
       case 'health': { const c = store.load(CHECK_KEY, []).map((x) => nextDue(x.last, x.interval)).filter(Boolean).sort()[0]; return c ? `next due ${fmtDate(c).replace(/ \d{4}$/, '')}` : 'Dentist, eye tests…'; }
       case 'travel': { const t = upcomingTrip(); return t ? `${t.title} ${tripStatus(t, today)}` : 'No trips planned'; }
       case 'tax': { const m = moneyOverview(store.load(SUBS_KEY, []), utilities(), policies()); return m.monthly ? `${money(m.monthly)} a month out` : 'Outgoings & tax dates'; }
+      case 'recurring': { const b = sharedItems('rbill'); if (!b.length) return 'Track & forecast your bills'; const c = combinedOutgoings(b, { subs: store.load(SUBS_KEY, []), utils: utilities(), policies: policies() }, today); return `${plural(b.length, 'bill')} · ~${money(c.monthly)}/mo`; }
       case 'subscriptions': { const x = store.load(SUBS_KEY, []); return x.length ? plural(x.length, 'subscription') : 'Netflix, Spotify…'; }
       case 'bills': { const b = sharedItems('bill'); if (!b.length) return 'Who paid for what'; const bal = householdBalance(b, myName()); return bal.net === 0 ? 'All square' : bal.net > 0 ? `${partnerName()} owes you ${money(Math.abs(bal.net))}` : `You owe ${partnerName()} ${money(Math.abs(bal.net))}`; }
       case 'documents': { const d = store.load(DOCS_KEY, []).length; return d ? plural(d, 'document') : 'Certificates & papers'; }
@@ -2155,6 +2157,164 @@ function utilityBrief(u) {
 
 
 // Subscriptions
+// ----- recurring bills (shared): what each costs, what it tends to be, the year ahead -----
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const isoAddDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+function renderRecurring() {
+  const list = $('rb-list'), sum = $('rb-summary');
+  if (!list || !sum) return;
+  const today = todayISO();
+  const bills = sharedItems('rbill');
+  const others = { subs: store.load(SUBS_KEY, []), utils: utilities(), policies: policies() };
+  const combined = combinedOutgoings(bills, others, today);
+  // ---- summary: headline numbers, the next 12 months, what's due soon
+  const months = forecastMonths(bills, today, 12);
+  const extrasMonthly = combined.rows.filter((r) => r.source !== 'recurring').reduce((a, r) => a + r.monthly, 0);
+  for (const m of months) m.total = Math.round((m.total + extrasMonthly) * 100) / 100;
+  const next12 = months.reduce((a, m) => a + m.total, 0);
+  sum.replaceChildren(el('h2', { text: 'The year ahead' }));
+  if (!combined.rows.length) {
+    sum.append(el('p', { class: 'muted small', text: 'Add your regular bills below and Evergreen shows what a typical month costs, which months are expensive (insurance renewals, car tax) and the total for the next 12 months.' }));
+  } else {
+    sum.append(el('div', { class: 'grid' },
+      el('div', { class: 'tile' }, el('div', { class: 'label', text: 'A typical month' }), el('div', { class: 'value', text: money(Math.round(combined.monthly)) })),
+      el('div', { class: 'tile' }, el('div', { class: 'label', text: 'Next 12 months' }), el('div', { class: 'value', text: money(Math.round(next12)) }))));
+    // One series, so one colour and no legend; the biggest month is labelled, every bar can be tapped.
+    const max = Math.max(...months.map((m) => m.total), 1);
+    const peak = months.reduce((a, m) => (m.total > a.total ? m : a), months[0]);
+    const chart = el('div', { class: 'rb-chart', role: 'img', 'aria-label': 'Forecast by month: ' + months.map((m) => `${MONTH_SHORT[+m.month.slice(5) - 1]} ${money(Math.round(m.total))}`).join(', ') });
+    for (const m of months) {
+      const label = MONTH_SHORT[+m.month.slice(5) - 1];
+      const col = el('button', { class: 'rb-col' + (m === peak && m.total > combined.monthly * 1.15 ? ' peak' : ''), type: 'button', 'aria-label': `${label}: ${money(Math.round(m.total))}` },
+        el('span', { class: 'rb-val', text: m === peak ? money(Math.round(m.total)) : '' }),
+        el('span', { class: 'rb-bar', style: `height:${m.total > 0 ? Math.max(4, Math.round((m.total / max) * 100)) : 0}%` }),
+        el('span', { class: 'rb-mon', text: label }));
+      col.addEventListener('click', () => openRbMonth(m, extrasMonthly));
+      chart.append(col);
+    }
+    sum.append(chart, el('p', { class: 'muted small', text: peak.total > combined.monthly * 1.15 ? `${MONTH_SHORT[+peak.month.slice(5) - 1]} is the expensive month (${peak.items.filter((i) => i.amount > combined.monthly * 0.25).map((i) => i.name).slice(0, 3).join(', ') || 'several bills'}). Tap any month for the detail.` : 'Tap any month for the detail.' }));
+    const cats = Object.entries(combined.byCat).sort((a, b) => b[1] - a[1]);
+    const catList = el('ul', { class: 'list compact' }, ...cats.map(([c, v]) => el('li', {}, el('div', { class: 'line' }, el('span', { text: c }), el('span', { class: 'muted', text: `${money(Math.round(v))}/mo · ${money(Math.round(v * 12))}/yr` })))));
+    const det = el('details', { class: 'inner' }, el('summary', { text: 'By category' }), catList);
+    sum.append(det);
+    const soon = dueSoon(bills, today, 30);
+    if (soon.length) sum.append(el('h3', { class: 'home-h', text: 'Due in the next 30 days' }), el('ul', { class: 'list compact' }, ...soon.map((x) => el('li', {}, el('div', { class: 'line' }, el('span', { text: `${fmtDate(x.date).replace(/ \d{4}$/, '')} · ${x.bill.name}` }), el('strong', { text: money(x.amount) }))))));
+    const n = combined.rows.filter((r) => r.source !== 'recurring').length;
+    if (n) sum.append(el('p', { class: 'muted small', text: `Includes ${n} item${n === 1 ? '' : 's'} from Subscriptions, Bills & suppliers and Insurance (spread evenly by month). Add one here as a recurring bill to track its real payments instead.` }));
+  }
+  // ---- the bills, by category
+  list.replaceChildren();
+  if (!bills.length) { list.append(el('p', { class: 'muted small', text: 'No recurring bills yet.' })); return; }
+  const byCat = new Map();
+  for (const b of bills) { const c = b.category || 'Other'; if (!byCat.has(c)) byCat.set(c, []); byCat.get(c).push(b); }
+  const order = [...CATEGORIES, ...[...byCat.keys()].filter((c) => !CATEGORIES.includes(c))];
+  for (const cat of order) {
+    const group = byCat.get(cat);
+    if (!group) continue;
+    list.append(el('h3', { class: 'home-h', text: cat }));
+    const ul = el('ul', { class: 'list' });
+    for (const b of group.sort((a, c) => (nextDueDate(a, today) || '9') < (nextDueDate(c, today) || '9') ? -1 : 1)) ul.append(rbRow(b, today));
+    list.append(ul);
+  }
+}
+function rbRow(b, today) {
+  const st = billStats(b, today);
+  const due = nextDueDate(b, today);
+  const amt = planAmount(b, today);
+  const freq = FREQS[b.freq] || FREQS.monthly;
+  const bits = [freq.label, due ? `next ${fmtDate(due).replace(/ \d{4}$/, '')}` : '', b.freq === 'annual' || b.freq === 'quarterly' ? `≈ ${money(monthlyCost(b, today))}/mo` : `${money(yearlyCost(b, today))}/yr`].filter(Boolean);
+  const statLine = st.count ? [st.count > 1 ? `usually ${money(st.avg)}` : '', st.count > 1 && st.min !== st.max ? `range ${money(st.min)}–${money(st.max)}` : '', st.last12 ? `${money(st.last12)} paid in the last year` : ''].filter(Boolean).join(' · ') : 'No payments logged yet — tap ✓ Paid when it goes out';
+  const trend = st.trend != null && Math.abs(st.trend) >= 3 ? el('span', { class: 'tag ' + (st.trend > 0 ? 'soon' : 'ok'), text: `${st.trend > 0 ? '↑' : '↓'} ${Math.abs(st.trend)}%` }) : null;
+  const paid = el('button', { class: 'rb-paid', type: 'button', text: '✓ Paid' });
+  paid.addEventListener('click', (e) => { e.stopPropagation(); openRbPayment(b); });
+  const li = el('li', { class: 'tappable' },
+    el('div', { class: 'line' },
+      el('div', { style: 'min-width:0' }, el('div', { class: 'name', text: b.name }), el('div', { class: 'sub', text: bits.join(' · ') }), el('div', { class: 'sub muted', text: statLine })),
+      el('div', { class: 'rb-right' }, el('strong', { text: money(amt) }), trend, paid)));
+  li.addEventListener('click', () => openRbEditor(b));
+  return li;
+}
+function openRbPayment(b) {
+  const today = todayISO();
+  const amount = el('input', { type: 'number', inputmode: 'decimal', step: '0.01', value: String(planAmount(b, today) || '') });
+  const date = el('input', { type: 'date', value: today });
+  const save = el('button', { class: 'primary', text: 'Save payment' });
+  const cancel = el('button', { text: 'Cancel' });
+  cancel.addEventListener('click', closeSheet);
+  save.addEventListener('click', () => {
+    const a = Number(amount.value);
+    if (!(a > 0) || !date.value) return toast('Enter the amount and date.');
+    const cur = sharedItems('rbill').find((x) => x.id === b.id);
+    if (!cur) return closeSheet();
+    const payments = [...(cur.payments || []), { date: date.value, amount: Math.round(a * 100) / 100 }].sort((x, y) => (x.date < y.date ? -1 : 1)).slice(-60);
+    // Move "next due" on if this payment covers it (paid up to 10 days early or late).
+    let next = cur.next;
+    const covered = nextDueDate(cur, isoAddDays(date.value, -10));
+    if (covered && covered <= isoAddDays(date.value, 10)) next = stepDate(covered, cur.freq);
+    const prevAmt = planAmount(cur, today);
+    sharedUpdate(b.id, { payments, next });
+    scheduleSync();
+    closeSheet();
+    renderRecurring();
+    haptic();
+    const diff = prevAmt ? Math.round(((a - prevAmt) / prevAmt) * 100) : 0;
+    toast(diff >= 5 ? `Saved — that's ${diff}% more than last time` : diff <= -5 ? `Saved — ${Math.abs(diff)}% less than last time 👍` : 'Payment saved ✓');
+  });
+  const hist = (b.payments || []).slice(-8).reverse();
+  const histList = hist.length ? el('ul', { class: 'list compact' }, ...hist.map((p) => {
+    const del = el('button', { class: 'del', text: '✕', 'aria-label': `Remove ${money(p.amount)} on ${fmtDate(p.date)}` });
+    del.addEventListener('click', () => { const cur = sharedItems('rbill').find((x) => x.id === b.id); if (!cur) return; const i = (cur.payments || []).findIndex((x) => x.date === p.date && x.amount === p.amount); if (i < 0) return; const payments = cur.payments.filter((_, j) => j !== i); sharedUpdate(b.id, { payments }); scheduleSync(); renderRecurring(); closeSheet(); toast('Payment removed'); });
+    return el('li', {}, el('div', { class: 'line' }, el('span', { text: fmtDate(p.date) }), el('span', {}, el('strong', { text: money(p.amount) }), del)));
+  })) : null;
+  openSheet(el('h2', { text: `${b.name} — payment` }),
+    el('label', { class: 'field' }, 'Amount (£)', amount), el('label', { class: 'field' }, 'Paid on', date),
+    el('div', { class: 'row' }, cancel, save),
+    histList ? el('h3', { class: 'home-h', text: 'Recent payments' }) : null, histList);
+}
+function openRbEditor(existing) {
+  const b = existing || { category: 'Home', freq: 'monthly' };
+  const name = el('input', { type: 'text', value: b.name || '', placeholder: 'e.g. Council tax' });
+  const cat = el('select', {}, ...CATEGORIES.map((c) => new Option(c, c, false, (b.category || 'Other') === c)));
+  const amount = el('input', { type: 'number', inputmode: 'decimal', step: '0.01', value: b.amount ? String(b.amount) : '', placeholder: 'e.g. 210.50' });
+  const freq = el('select', {}, ...Object.entries(FREQS).map(([k, v]) => new Option(v.label, k, false, b.freq === k)));
+  const next = el('input', { type: 'date', value: b.next || '' });
+  const notes = el('input', { type: 'text', value: b.notes || '', placeholder: 'e.g. paid from joint account' });
+  const save = el('button', { class: 'primary', text: existing ? 'Save' : 'Add bill' });
+  const cancel = el('button', { text: 'Cancel' });
+  cancel.addEventListener('click', closeSheet);
+  save.addEventListener('click', () => {
+    const data = { name: name.value.trim(), category: cat.value, amount: Number(amount.value) || 0, freq: freq.value, next: next.value, notes: notes.value.trim() };
+    if (!data.name) return toast('Give the bill a name.');
+    if (existing) sharedUpdate(existing.id, data); else sharedAdd('rbill', { ...data, payments: [], by: myName() });
+    scheduleSync(); closeSheet(); renderRecurring(); haptic();
+    toast(existing ? 'Saved ✓' : 'Bill added ✓ — tap ✓ Paid each time it goes out');
+  });
+  const nodes = [el('h2', { text: existing ? b.name : 'New recurring bill' }),
+    el('label', { class: 'field' }, 'Name', name),
+    el('div', { class: 'grid2' }, el('label', { class: 'field' }, 'Category', cat), el('label', { class: 'field' }, 'How often', freq)),
+    el('div', { class: 'grid2' }, el('label', { class: 'field' }, 'Usual amount (£)', amount), el('label', { class: 'field' }, 'Next payment', next)),
+    el('label', { class: 'field' }, 'Notes', notes),
+    el('div', { class: 'row' }, cancel, save)];
+  if (existing) {
+    const hist = el('button', { text: 'Payments & history' });
+    hist.addEventListener('click', () => openRbPayment(existing));
+    const del = el('button', { class: 'link danger', text: 'Delete this bill' });
+    del.addEventListener('click', () => { if (!confirm(`Delete ${b.name} and its payment history?`)) return; sharedRemove(existing.id); scheduleSync(); closeSheet(); renderRecurring(); toast('Bill deleted'); });
+    nodes.push(hist, del);
+  }
+  openSheet(...nodes);
+}
+function openRbMonth(m, extrasMonthly) {
+  const label = new Date(m.month + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const items = [...m.items].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const close = el('button', { class: 'primary', text: 'Close' });
+  close.addEventListener('click', closeSheet);
+  openSheet(el('h2', { text: `${label} — ${money(Math.round(m.total))}` }),
+    items.length ? el('ul', { class: 'list compact' }, ...items.map((i) => el('li', {}, el('div', { class: 'line' }, el('span', { text: `${+i.date.slice(8)} · ${i.name}` }), el('strong', { text: money(i.amount) }))))) : null,
+    extrasMonthly ? el('p', { class: 'muted small', text: `Plus about ${money(Math.round(extrasMonthly))} from Subscriptions, Bills & suppliers and Insurance.` }) : null,
+    close);
+}
+$('btn-rb-add')?.addEventListener('click', () => openRbEditor(null));
 function renderSubs() {
   const subs = store.load(SUBS_KEY, []);
   const t = subscriptionsTotal(subs);
@@ -2464,6 +2624,7 @@ function collectExtraReminders() {
   const items = [];
   const add = (date, label, sub) => { const cd = date ? countdown(date, label) : null; if (cd) items.push({ label, sub, days: cd.days, level: cd.level, text: cd.text }); };
   const todayR = todayISO();
+  for (const x of dueSoon(sharedItems('rbill'), todayR, 7)) { const before = items.length; add(x.date, x.bill.name, `Bill · ${money(x.amount)}`); if (items.length > before) items[items.length - 1].go = () => goLife('recurring'); }
   for (const u of utilities()) {
     const name = `${u.type === 'TV' ? 'TV' : u.type}${u.type === 'Mobile' && u.who ? ' — ' + u.who : ''}${u.provider ? ' (' + u.provider + ')' : ''}`;
     if (u.renewal && u.renewal < todayR && CAN_SWITCH.has(u.type)) {
@@ -2764,7 +2925,7 @@ function peopleOptions(sel, includeAnyone) {
   for (const n of [myName(), partnerName()]) sel.add(new Option(n, n));
   if (keep) sel.value = keep;
 }
-function renderSharedAll() { renderShared(); renderBills(); renderTasks(); renderDeliveries(); renderUtilities(); renderFamily(); renderTravel(); renderPolicies(); renderHouse(); renderCalendar(); renderHome(); renderLost(); }
+function renderSharedAll() { renderRecurring(); renderShared(); renderBills(); renderTasks(); renderDeliveries(); renderUtilities(); renderFamily(); renderTravel(); renderPolicies(); renderHouse(); renderCalendar(); renderHome(); renderLost(); }
 
 // Shared bills with who-owes-whom
 function renderBills() {
@@ -3009,6 +3170,7 @@ $('btn-shared-add').addEventListener('click', () => {
 $('shared-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-shared-add').click(); });
 
 function initLifeSections() {
+  renderRecurring();
   renderUtilities();
   renderSubs();
   renderTaxDates();
@@ -3072,6 +3234,7 @@ function applyParsedImport(r) {
   };
   addUnique('delivery', r.deliveries, deliveryKey, { done: false });
   addUnique('event', r.events, eventKey);
+  addUnique('rbill', (r.recurring || []).map((b) => ({ ...b, payments: [], by: myName() })), (b) => (b.name || '').trim().toLowerCase());
   addUnique('utility', r.utilities.map(({ type, ...u }) => ({ ...u, service: type })), (u) => `${(u.service || '').toLowerCase()}|${(u.provider || '').trim().toLowerCase()}`);
   add(LOYAL_KEY, r.loyalty, (c) => ({ id: uid(), ...c }));
   add(CHECK_KEY, r.checkups, (c) => ({ id: uid(), ...c }));
@@ -3491,6 +3654,7 @@ function confirmImport(r) {
     ...(r.trips || []).map((t) => `🧳 ${t.title}${t.start ? ' · ' + fmtDate(t.start) : ''}`),
     ...(r.bookings || []).map((b) => `${BOOKING_KINDS[b.kind]?.icon || '📌'} ${bookingSummary(b).title}`),
     ...r.shopping.map((t) => `🛒 ${t}`),
+    ...(r.recurring || []).map((x) => `🧾 ${x.name}${x.amount ? ' · £' + x.amount : ''} · ${(FREQS[x.freq] || FREQS.monthly).label.toLowerCase()}`),
     ...r.subscriptions.map((x) => `🔁 ${x.name} · £${x.cost}`),
     ...r.utilities.map((u) => `⚡ ${u.type} · ${u.provider || ''}`),
     ...r.documents.map((x) => `📄 ${x.label}${x.expiry ? ' · expires ' + fmtDate(x.expiry) : ''}`),
@@ -3509,6 +3673,7 @@ function confirmImport(r) {
     const { count, undo } = applyParsedImport(r);
     if ((r.trips || []).length || (r.bookings || []).length) goLife('travel');
     else if (r.deliveries.length) goLife('deliveries');
+    else if ((r.recurring || []).length) goLife('recurring');
     if (!count) return toast('Already in Evergreen — nothing new to add.');
     toast(`Added ${count} item${count === 1 ? '' : 's'} ✓`, { actionLabel: 'Undo', onAction: undo, ms: 8000 });
   });
@@ -5413,7 +5578,7 @@ function renderLost() {
 
 // ---------- app updates ----------
 // Must match CACHE in sw.js (a test checks this).
-const APP_VERSION = 'evergreen-v72';
+const APP_VERSION = 'evergreen-v73';
 let updateReady = false;
 async function checkForUpdate(manual = false) {
   try {

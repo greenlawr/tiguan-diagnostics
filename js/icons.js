@@ -134,7 +134,7 @@ export const TILE_ICON = {
   'Calendar': 'calendar', 'Sharing': 'share', 'To-do list': 'tasks', 'Family': 'family', 'Travel': 'plane', 'Trains': 'train', 'Insurance': 'shield', 'Bills & suppliers': 'bolt',
 };
 export const SEC_ICON_NAME = {
-  deliveries: 'box', documents: 'doc', utilities: 'bolt', subscriptions: 'refresh',
+  recurring: 'calendar', deliveries: 'box', documents: 'doc', utilities: 'bolt', subscriptions: 'refresh',
   tax: 'money', home: 'house', health: 'heart', loyalty: 'card', sharing: 'share', shopping: 'cart',
   bills: 'split', tasks: 'tasks', calendar: 'calendar', family: 'family', travel: 'plane', trains: 'train', insurance: 'shield', emergency: 'alert',
 };
